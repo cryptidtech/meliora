@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Hybrid KEM combiner: two KEMs run in parallel, secrets bound together
+//! with a labeled SHA3-256 over both shared secrets *and both ciphertexts*.
+//!
+//! Binding the ciphertexts is what makes the combiner IND-CCA robust — a
+//! naive `ss1 || ss2` concatenation is not. The construction follows the
+//! X-Wing pattern (SHA3 over secrets, ciphertext, and public material) but
+//! uses its own label and binds both sides symmetrically; it is **not**
+//! X-Wing wire-compatible. A vector-verified X-Wing instance can be added
+//! once official test vectors are pinned.
+
+use std::sync::Arc;
+
+use rand_core::CryptoRng;
+use sha3::{Digest, Sha3_256};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::Result;
+use crate::alg::{AlgorithmId, KemInfo};
+use crate::error::Error;
+use crate::kem::Kem;
+use crate::key::{KeyPair, PublicKey, SecretKey, SharedSecret};
+
+/// Identifier for the DHKEM-X25519 + ML-KEM-768 hybrid.
+pub const HYBRID_X25519_ML_KEM_768: AlgorithmId = AlgorithmId::new("HYBRID-X25519-ML-KEM-768");
+/// Identifier for the DHKEM-P256 + ML-KEM-768 hybrid (the pairing TLS calls
+/// SecP256r1MLKEM768 — same components, Meliora combiner, not TLS wire format).
+#[cfg(feature = "p256")]
+pub const HYBRID_P256_ML_KEM_768: AlgorithmId = AlgorithmId::new("HYBRID-P256-ML-KEM-768");
+/// Identifier for the DHKEM-P384 + ML-KEM-1024 hybrid (the pairing TLS calls
+/// SecP384r1MLKEM1024 — same components, Meliora combiner, not TLS wire format).
+#[cfg(feature = "p384")]
+pub const HYBRID_P384_ML_KEM_1024: AlgorithmId = AlgorithmId::new("HYBRID-P384-ML-KEM-1024");
+
+const LABEL: &[u8] = b"meliora-hybrid-v1";
+
+/// A hybrid of two KEMs. Keys and ciphertexts are the concatenation
+/// `first || second` (lengths fixed by each component's `info()`).
+pub struct HybridKem {
+    id: AlgorithmId,
+    first: Arc<dyn Kem>,
+    second: Arc<dyn Kem>,
+}
+
+impl HybridKem {
+    /// Combine two KEMs under `id`. `first`'s encodings precede `second`'s.
+    #[must_use]
+    pub fn new(id: AlgorithmId, first: Arc<dyn Kem>, second: Arc<dyn Kem>) -> Self {
+        Self { id, first, second }
+    }
+
+    /// The classical-plus-post-quantum default: DHKEM-X25519 + ML-KEM-768.
+    #[cfg(all(feature = "x25519", feature = "ml-kem"))]
+    #[must_use]
+    pub fn x25519_ml_kem_768() -> Self {
+        Self::new(
+            HYBRID_X25519_ML_KEM_768,
+            Arc::new(super::x25519::DhKemX25519),
+            Arc::new(super::mlkem::MlKem768Scheme),
+        )
+    }
+
+    /// NIST-curve level-3 hybrid: DHKEM-P256 + ML-KEM-768.
+    #[cfg(all(feature = "p256", feature = "ml-kem"))]
+    #[must_use]
+    pub fn p256_ml_kem_768() -> Self {
+        Self::new(
+            HYBRID_P256_ML_KEM_768,
+            Arc::new(super::p256kem::DhKemP256),
+            Arc::new(super::mlkem::MlKem768Scheme),
+        )
+    }
+
+    /// NIST-curve level-5 hybrid: DHKEM-P384 + ML-KEM-1024.
+    #[cfg(all(feature = "p384", feature = "ml-kem"))]
+    #[must_use]
+    pub fn p384_ml_kem_1024() -> Self {
+        Self::new(
+            HYBRID_P384_ML_KEM_1024,
+            Arc::new(super::p384kem::DhKemP384),
+            Arc::new(super::mlkem::MlKem1024Scheme),
+        )
+    }
+
+    fn combine(
+        &self,
+        ss1: &SharedSecret,
+        ss2: &SharedSecret,
+        ct1: &[u8],
+        ct2: &[u8],
+    ) -> SharedSecret {
+        let mut hasher = Sha3_256::new();
+        hasher.update((LABEL.len() as u16).to_be_bytes());
+        hasher.update(LABEL);
+        hasher.update(ss1.as_bytes());
+        hasher.update(ss2.as_bytes());
+        hasher.update(ct1);
+        hasher.update(ct2);
+        let mut digest = hasher.finalize();
+        let ss = SharedSecret::new(digest.to_vec());
+        digest[..].zeroize();
+        ss
+    }
+
+    fn split<'a>(
+        &self,
+        bytes: &'a [u8],
+        first_len: usize,
+        field: &'static str,
+        total: usize,
+    ) -> Result<(&'a [u8], &'a [u8])> {
+        if bytes.len() != total {
+            return Err(Error::InvalidLength {
+                field,
+                expected: total,
+                actual: bytes.len(),
+            });
+        }
+        Ok(bytes.split_at(first_len))
+    }
+}
+
+impl core::fmt::Debug for HybridKem {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "HybridKem({} = {} + {})",
+            self.id,
+            self.first.info().id,
+            self.second.info().id
+        )
+    }
+}
+
+impl Kem for HybridKem {
+    fn info(&self) -> KemInfo {
+        let a = self.first.info();
+        let b = self.second.info();
+        KemInfo {
+            id: self.id,
+            // The hybrid inherits the PQ side's claimed level (the classical
+            // side contributes no post-quantum security).
+            claimed_nist_level: a.claimed_nist_level.max(b.claimed_nist_level),
+            ind_cca: a.ind_cca && b.ind_cca,
+            standard: "Meliora hybrid combiner v1 (X-Wing pattern)".into(),
+            public_key_len: a.public_key_len + b.public_key_len,
+            secret_key_len: a.secret_key_len + b.secret_key_len,
+            ciphertext_len: a.ciphertext_len + b.ciphertext_len,
+            shared_secret_len: 32,
+        }
+    }
+
+    fn generate(&self, rng: &mut dyn CryptoRng) -> Result<KeyPair> {
+        let (a, b) = (self.first.info(), self.second.info());
+        let kp1 = self.first.generate(rng)?;
+        let kp2 = self.second.generate(rng)?;
+        let mut public = Vec::with_capacity(a.public_key_len + b.public_key_len);
+        public.extend_from_slice(kp1.public.as_bytes());
+        public.extend_from_slice(kp2.public.as_bytes());
+        let mut secret = Zeroizing::new(Vec::with_capacity(a.secret_key_len + b.secret_key_len));
+        secret.extend_from_slice(kp1.secret.bytes_for(a.id)?);
+        secret.extend_from_slice(kp2.secret.bytes_for(b.id)?);
+        Ok(KeyPair {
+            public: PublicKey::from_bytes(self.id, public),
+            secret: SecretKey::from_bytes(self.id, secret.to_vec()),
+        })
+    }
+
+    fn encapsulate(
+        &self,
+        recipient: &PublicKey,
+        rng: &mut dyn CryptoRng,
+    ) -> Result<(Vec<u8>, SharedSecret)> {
+        let (a, b) = (self.first.info(), self.second.info());
+        let bytes = recipient.bytes_for(self.id)?;
+        let (pk1, pk2) = self.split(
+            bytes,
+            a.public_key_len,
+            "recipient public key",
+            a.public_key_len + b.public_key_len,
+        )?;
+        let (ct1, ss1) = self
+            .first
+            .encapsulate(&PublicKey::from_bytes(a.id, pk1.to_vec()), rng)?;
+        let (ct2, ss2) = self
+            .second
+            .encapsulate(&PublicKey::from_bytes(b.id, pk2.to_vec()), rng)?;
+        let ss = self.combine(&ss1, &ss2, &ct1, &ct2);
+        let mut ct = Vec::with_capacity(ct1.len() + ct2.len());
+        ct.extend_from_slice(&ct1);
+        ct.extend_from_slice(&ct2);
+        Ok((ct, ss))
+    }
+
+    fn decapsulate(&self, secret: &SecretKey, ciphertext: &[u8]) -> Result<SharedSecret> {
+        let (a, b) = (self.first.info(), self.second.info());
+        let sk_bytes = secret.bytes_for(self.id)?;
+        let (sk1, sk2) = self.split(
+            sk_bytes,
+            a.secret_key_len,
+            "secret key",
+            a.secret_key_len + b.secret_key_len,
+        )?;
+        let (ct1, ct2) = self.split(
+            ciphertext,
+            a.ciphertext_len,
+            "ciphertext",
+            a.ciphertext_len + b.ciphertext_len,
+        )?;
+        let ss1 = self
+            .first
+            .decapsulate(&SecretKey::from_bytes(a.id, sk1.to_vec()), ct1)?;
+        let ss2 = self
+            .second
+            .decapsulate(&SecretKey::from_bytes(b.id, sk2.to_vec()), ct2)?;
+        Ok(self.combine(&ss1, &ss2, ct1, ct2))
+    }
+}

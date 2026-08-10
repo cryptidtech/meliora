@@ -1,0 +1,122 @@
+[package]
+name = "meliora"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Pluggable cryptography abstraction: unified KEM and DSA traits spanning classical and post-quantum schemes"
+license = "Apache-2.0"
+repository = "https://github.com/cryptidtech/meliora.git"
+keywords = ["cryptography", "kem", "signature", "post-quantum", "traits"]
+categories = ["cryptography"]
+
+# Deliberately empty: keeps this crate its own workspace root (own lockfile, own
+# target dir) even when it is checked out inside another Cargo workspace.
+[workspace]
+
+[dependencies]
+rand_core = "0.10"
+thiserror = "2"
+zeroize = "1"
+
+# ── Feature-gated scheme backends ───────────────────────────────────────────
+# `zeroize` is a default feature of both dalek crates today; naming it
+# explicitly protects secret-wiping from a future `default-features = false`.
+ed25519-dalek = { version = "3", optional = true, features = ["zeroize"] }
+x25519-dalek = { version = "3", optional = true, features = ["static_secrets", "zeroize"] }
+hkdf = { version = "0.13", optional = true }
+sha2 = { version = "0.11", optional = true }
+frodo-kem-rs = { version = "0.9.1", optional = true, default-features = false, features = [
+    "frodo640aes",
+    "frodo976aes",
+    "frodo1344aes",
+    "frodo640shake",
+    "frodo976shake",
+    "frodo1344shake",
+] }
+pq-mayo = { version = "0.5", optional = true }
+p256 = { version = "0.14.0-rc.15", features = ["ecdsa", "ecdh"], optional = true }
+p384 = { version = "0.14.0-rc.15", features = ["ecdsa", "ecdh"], optional = true }
+k256 = { version = "0.14.0-rc.15", features = ["ecdsa"], optional = true }
+ml-kem = { version = "0.3", optional = true }
+ml-dsa = { version = "0.1", optional = true, features = ["rand_core"] }
+sntrup = { version = "0.4", optional = true }
+slh-dsa = { version = "0.2.0-rc.5", optional = true }
+hqc-kem = { version = "0.1.0-rc.0", default-features = false, features = ["kgen", "ecap", "dcap", "alloc"], optional = true }
+ed448-goldilocks-plus = { version = "0.18", optional = true }
+rsa = { version = "0.10.0-rc.18", optional = true }
+sha3 = { version = "0.12", features = ["zeroize"], optional = true }
+blsful = { version = "4.0", default-features = false, features = ["rust"], optional = true }
+lamport_signature_plus = { version = "0.5.0-rc2", optional = true }
+xmss = { version = "0.1.0-pre.0", optional = true }
+frost-dkg = { version = "0.6.0", features = ["p256", "p384", "k256"], optional = true }
+frost-p256 = { version = "3", optional = true }
+frost-secp256k1 = { version = "3", optional = true }
+rand_core_06 = { package = "rand_core", version = "0.6", optional = true }
+pq-mceliece = { version = "0.3.0", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+fn-dsa = { version = "0.4.0", optional = true }
+
+[features]
+default = []
+ed25519 = ["dep:ed25519-dalek"]
+x25519 = ["dep:x25519-dalek", "dep:hkdf", "dep:sha2"]
+frodo-kem = ["dep:frodo-kem-rs"]
+mayo = ["dep:pq-mayo"]
+p256 = ["dep:p256", "dep:hkdf", "dep:sha2"]
+p384 = ["dep:p384", "dep:hkdf", "dep:sha2"]
+k256 = ["dep:k256"]
+ecdsa = ["p256", "p384", "k256"]
+ml-kem = ["dep:ml-kem"]
+ml-dsa = ["dep:ml-dsa"]
+sntrup-kem = ["dep:sntrup"]
+slh-dsa = ["dep:slh-dsa"]
+hqc-kem = ["dep:hqc-kem"]
+ed448 = ["dep:ed448-goldilocks-plus"]
+rsa = ["dep:rsa", "dep:sha2"]
+full = [
+    "ed25519",
+    "x25519",
+    "frodo-kem",
+    "mceliece-kem",
+    "fn-dsa",
+    "mayo",
+    "ecdsa",
+    "ml-kem",
+    "ml-dsa",
+    "sntrup-kem",
+    "slh-dsa",
+    "hqc-kem",
+    "ed448",
+    "rsa",
+    "hybrid",
+    "bls",
+    "lamport",
+    "xmss",
+    "frost",
+]
+hybrid = ["x25519", "ml-kem", "dep:sha3"]
+bls = ["dep:blsful"]
+lamport = ["dep:lamport_signature_plus", "dep:sha2"]
+xmss = ["dep:xmss"]
+mceliece-kem = ["dep:pq-mceliece"]
+fn-dsa = ["dep:fn-dsa", "dep:rand_core_06"]
+frost = [
+    "dep:frost-dkg",
+    "dep:p256",
+    "dep:p384",
+    "dep:k256",
+    "dep:frost-p256",
+    "dep:frost-secp256k1",
+    "dep:rand_core_06",
+]
+serde = ["dep:serde"]
+
+
+[dev-dependencies]
+getrandom = { version = "0.4", features = ["sys_rng"] }
+hex = "0.4"
+postcard = { version = "1", features = ["alloc"] }
+serde_cbor_2 = "0.13"
+serde_json = "1.0.151"
+toml = "1.1.4"
+yaml_serde = "0.10"

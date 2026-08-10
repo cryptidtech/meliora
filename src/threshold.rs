@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Threshold-signature capability traits — **design surface, pending review**.
+//!
+//! Threshold schemes (FROST over Ed25519/P-256/P-384/secp256k1/BLS12-381,
+//! BLS threshold) are not DSA-shaped: signing is an interactive protocol
+//! between share-holders, and key generation may be dealerless (DKG). This
+//! module fixes the *contract* Meliora offers so that any threshold
+//! engine can implement it; no built-in implementation ships
+//! yet. The round structure below mirrors FROST (RFC 9591): a commitment
+//! round, then a partial-signature round, then combination.
+//!
+//! Design constraints encoded here:
+//! - All wire types are opaque byte vectors: the engine defines encodings,
+//!   Meliora defines the flow. This keeps the trait dyn-safe and lets HSM or
+//!   plugin engines hold share material opaquely (same as [`SecretKey`]).
+//! - Dealerless DKG is deliberately *not* modeled yet — it is a multi-round
+//!   protocol whose shape differs across engines; it lands as its own trait
+//!   once this surface has been validated.
+
+use rand_core::CryptoRng;
+
+use crate::Result;
+use crate::alg::{AlgorithmId, DsaInfo};
+use crate::key::{PublicKey, SecretKey};
+
+/// Destination of a DKG protocol message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DkgDestination {
+    /// Deliver to every other participant.
+    Broadcast,
+    /// Deliver privately to one participant (1-based id). Share material
+    /// travels here — the transport MUST be confidential and authenticated.
+    Peer(u16),
+}
+
+/// One outbound DKG protocol message.
+#[derive(Debug, Clone)]
+pub struct DkgMessage {
+    /// Where to deliver it.
+    pub to: DkgDestination,
+    /// Opaque engine-defined payload (round framing included).
+    pub payload: Vec<u8>,
+}
+
+/// The result of advancing a DKG participant by one round.
+#[derive(Debug)]
+pub enum DkgStatus {
+    /// Deliver these messages, feed the participant everyone else's
+    /// messages via [`DkgParticipant::receive`], then advance again.
+    InProgress(Vec<DkgMessage>),
+    /// The protocol finished; call [`DkgParticipant::finish`].
+    Complete,
+}
+
+/// One participant in an interactive, dealerless DKG.
+///
+/// The driver loop is round-count agnostic — FROST's two rounds and
+/// Gennaro-style protocols with additional complaint rounds both fit:
+/// `advance` until [`DkgStatus::Complete`], delivering every emitted message
+/// and feeding received ones between advances.
+pub trait DkgParticipant: Send {
+    /// This participant's 1-based identifier.
+    fn id(&self) -> u16;
+
+    /// Ingest a message produced by participant `from`.
+    ///
+    /// # Errors
+    /// Malformed or out-of-order protocol messages.
+    fn receive(&mut self, from: u16, payload: &[u8]) -> Result<()>;
+
+    /// Run the next protocol step.
+    ///
+    /// # Errors
+    /// Missing prerequisite messages or protocol violations (the engine
+    /// identifies misbehaving participants where it can).
+    fn advance(&mut self) -> Result<DkgStatus>;
+
+    /// Consume the completed participant, returning the group public key and
+    /// this participant's key share.
+    ///
+    /// # Errors
+    /// Called before the protocol completed.
+    fn finish(self: Box<Self>) -> Result<(PublicKey, KeyShare)>;
+}
+
+/// Factory for DKG participants — the engine-swap point (frost-dkg today; a
+/// Gennaro-style engine implements the same two traits).
+pub trait Dkg: Send + Sync {
+    /// Identifier of this DKG construction (e.g. `FROST-DKG-P256`).
+    fn algorithm(&self) -> AlgorithmId;
+
+    /// Create participant `id` (1-based) for a `threshold`-of-`limit` DKG.
+    ///
+    /// `rng` seeds the participant's secret where the engine accepts caller
+    /// randomness; engines that draw internally document that they ignore it.
+    ///
+    /// # Errors
+    /// Invalid parameters (`threshold == 0`, `threshold > limit`,
+    /// `id == 0 || id > limit`).
+    fn new_participant(
+        &self,
+        id: u16,
+        threshold: u16,
+        limit: u16,
+        rng: &mut dyn CryptoRng,
+    ) -> Result<Box<dyn DkgParticipant>>;
+}
+
+/// A participant's long-lived key share, tagged with its participant id.
+#[derive(Debug)]
+pub struct KeyShare {
+    /// 1-based participant identifier.
+    pub participant: u16,
+    /// The share material (opaque; may be an HSM/plugin handle).
+    pub share: SecretKey,
+}
+
+/// One participant's round-1 output: a nonce commitment to broadcast, and a
+/// private nonce state to keep for round 2.
+#[derive(Debug)]
+pub struct SigningCommitment {
+    /// 1-based participant identifier.
+    pub participant: u16,
+    /// Public commitment, broadcast to all signers.
+    pub commitment: Vec<u8>,
+    /// Private nonce state; MUST be used at most once, then discarded.
+    pub nonce: SecretKey,
+}
+
+/// One participant's round-2 output.
+#[derive(Debug)]
+pub struct PartialSignature {
+    /// 1-based participant identifier.
+    pub participant: u16,
+    /// The signature share.
+    pub share: Vec<u8>,
+}
+
+/// A `t`-of-`n` threshold signature scheme whose combined output verifies
+/// under a plain [`crate::Dsa`] of the underlying algorithm.
+pub trait ThresholdDsa: Send + Sync {
+    /// Metadata for the *underlying* signature algorithm (what the combined
+    /// signature verifies as).
+    fn info(&self) -> DsaInfo;
+
+    /// Split a fresh key into `n` shares with reconstruction threshold `t`
+    /// (trusted-dealer generation). Returns the group public key and the
+    /// shares. Dealerless DKG is a separate, future trait.
+    ///
+    /// # Errors
+    /// Invalid parameters (`t == 0`, `t > n`) or scheme failures.
+    fn deal(
+        &self,
+        threshold: u16,
+        shares: u16,
+        rng: &mut dyn CryptoRng,
+    ) -> Result<(PublicKey, Vec<KeyShare>)>;
+
+    /// Round 1: produce a nonce commitment for one participant.
+    ///
+    /// # Errors
+    /// Share decoding failures.
+    fn commit(&self, share: &KeyShare, rng: &mut dyn CryptoRng) -> Result<SigningCommitment>;
+
+    /// Round 2: produce a partial signature over `message` given the group
+    /// public key and every participant's broadcast commitment. Consumes the
+    /// private nonce.
+    ///
+    /// # Errors
+    /// Unknown participants, nonce reuse, share decoding failures.
+    fn partial_sign(
+        &self,
+        share: &KeyShare,
+        group_key: &PublicKey,
+        nonce: SecretKey,
+        commitments: &[(u16, Vec<u8>)],
+        message: &[u8],
+    ) -> Result<PartialSignature>;
+
+    /// Combine at least `threshold` partial signatures into the scheme's
+    /// standard signature.
+    ///
+    /// # Errors
+    /// Too few shares, invalid partials (identifying the misbehaving
+    /// participant where the engine supports it).
+    fn combine(
+        &self,
+        group_key: &PublicKey,
+        commitments: &[(u16, Vec<u8>)],
+        partials: &[PartialSignature],
+        message: &[u8],
+    ) -> Result<Vec<u8>>;
+
+    /// Verify a combined signature under the group public key.
+    ///
+    /// # Errors
+    /// [`crate::Error::VerificationFailed`] and encoding errors.
+    fn verify(&self, group_key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()>;
+}
+
+/// A non-interactive, one-time threshold signature scheme (threshold
+/// Lamport).
+///
+/// Unlike [`ThresholdDsa`] there is no commitment round — each holder signs
+/// directly and any `threshold` partials combine. Inheriting the underlying
+/// scheme's one-time nature, `partial_sign` consumes the share **by value**:
+/// a share signs exactly once, and signing two different messages with
+/// shares from one dealing forfeits unforgeability. The combined signature
+/// verifies as an ordinary signature of the underlying scheme.
+pub trait OneShotThresholdDsa: Send + Sync {
+    /// Metadata for the underlying signature algorithm.
+    fn info(&self) -> DsaInfo;
+
+    /// Split a fresh one-time key into `shares` shares with reconstruction
+    /// threshold `threshold`. Returns the verifying key and the shares.
+    ///
+    /// # Errors
+    /// Invalid parameters or scheme failures.
+    fn deal(
+        &self,
+        threshold: u16,
+        shares: u16,
+        rng: &mut dyn CryptoRng,
+    ) -> Result<(PublicKey, Vec<KeyShare>)>;
+
+    /// Produce a partial signature over `message`, consuming the share.
+    ///
+    /// # Errors
+    /// Already-used shares, share decoding failures.
+    fn partial_sign(&self, share: KeyShare, message: &[u8]) -> Result<PartialSignature>;
+
+    /// Combine at least `threshold` partials into the scheme's standard
+    /// signature. All partials MUST be over the same message.
+    ///
+    /// # Errors
+    /// Too few or inconsistent partials.
+    fn combine(&self, partials: &[PartialSignature]) -> Result<Vec<u8>>;
+
+    /// Verify a combined signature under the dealt verifying key.
+    ///
+    /// # Errors
+    /// [`crate::Error::VerificationFailed`] and encoding errors.
+    fn verify(&self, group_key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()>;
+}
