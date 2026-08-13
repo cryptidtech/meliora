@@ -21,7 +21,7 @@ zeroize = "1"
 # ── Feature-gated scheme backends ───────────────────────────────────────────
 # `zeroize` is a default feature of both dalek crates today; naming it
 # explicitly protects secret-wiping from a future `default-features = false`.
-ed25519-dalek = { version = "3", optional = true, features = ["zeroize"] }
+ed25519-dalek = { version = "3", optional = true, features = ["zeroize", "digest"] }
 x25519-dalek = { version = "3", optional = true, features = ["static_secrets", "zeroize"] }
 hkdf = { version = "0.13", optional = true }
 sha2 = { version = "0.11", optional = true }
@@ -36,7 +36,7 @@ frodo-kem-rs = { version = "0.9.1", optional = true, default-features = false, f
 pq-mayo = { version = "0.5", optional = true }
 p256 = { version = "0.14.0-rc.15", features = ["ecdsa", "ecdh"], optional = true }
 p384 = { version = "0.14.0-rc.15", features = ["ecdsa", "ecdh"], optional = true }
-k256 = { version = "0.14.0-rc.15", features = ["ecdsa"], optional = true }
+k256 = { version = "0.14.0-rc.15", features = ["ecdsa", "ecdh"], optional = true }
 ml-kem = { version = "0.3", optional = true }
 ml-dsa = { version = "0.1", optional = true, features = ["rand_core"] }
 sntrup = { version = "0.4", optional = true }
@@ -52,26 +52,32 @@ frost-dkg = { version = "0.6.0", features = ["p256", "p384", "k256"], optional =
 frost-p256 = { version = "3", optional = true }
 frost-secp256k1 = { version = "3", optional = true }
 rand_core_06 = { package = "rand_core", version = "0.6", optional = true }
-pq-mceliece = { version = "0.3.0", optional = true }
+pq-mceliece = { version = "0.3.0", features = ["iso"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 fn-dsa = { version = "0.4.0", optional = true }
+shake = { version = "0.1", optional = true }
+blake2 = { version = "0.11.0-rc.6", optional = true }
+blake3 = { version = "1.8", optional = true }
+p521 = { version = "0.14.0-rc.15", features = ["ecdsa", "ecdh"], optional = true }
 
 [features]
 default = []
-ed25519 = ["dep:ed25519-dalek"]
+ed25519 = ["dep:ed25519-dalek", "dep:sha2"]
 x25519 = ["dep:x25519-dalek", "dep:hkdf", "dep:sha2"]
 frodo-kem = ["dep:frodo-kem-rs"]
 mayo = ["dep:pq-mayo"]
 p256 = ["dep:p256", "dep:hkdf", "dep:sha2"]
 p384 = ["dep:p384", "dep:hkdf", "dep:sha2"]
 k256 = ["dep:k256"]
-ecdsa = ["p256", "p384", "k256"]
+p521 = ["dep:p521"]
+ecdsa = ["p256", "p384", "k256", "p521"]
 ml-kem = ["dep:ml-kem"]
 ml-dsa = ["dep:ml-dsa"]
 sntrup-kem = ["dep:sntrup"]
 slh-dsa = ["dep:slh-dsa"]
 hqc-kem = ["dep:hqc-kem"]
 ed448 = ["dep:ed448-goldilocks-plus"]
+x448 = ["dep:ed448-goldilocks-plus"]
 rsa = ["dep:rsa", "dep:sha2"]
 full = [
     "ed25519",
@@ -87,6 +93,7 @@ full = [
     "slh-dsa",
     "hqc-kem",
     "ed448",
+    "x448",
     "rsa",
     "hybrid",
     "bls",
@@ -94,9 +101,16 @@ full = [
     "xmss",
     "frost",
 ]
-hybrid = ["x25519", "ml-kem", "dep:sha3"]
+hybrid = ["x25519", "ml-kem", "dep:sha3", "dep:shake"]
 bls = ["dep:blsful"]
-lamport = ["dep:lamport_signature_plus", "dep:sha2"]
+lamport = [
+    "dep:lamport_signature_plus",
+    "dep:sha2",
+    "dep:sha3",
+    "dep:shake",
+    "dep:blake2",
+    "dep:blake3",
+]
 xmss = ["dep:xmss"]
 mceliece-kem = ["dep:pq-mceliece"]
 fn-dsa = ["dep:fn-dsa", "dep:rand_core_06"]
@@ -114,6 +128,7 @@ serde = ["dep:serde"]
 
 [dev-dependencies]
 getrandom = { version = "0.4", features = ["sys_rng"] }
+shake = "0.1"
 hex = "0.4"
 postcard = { version = "1", features = ["alloc"] }
 serde_cbor_2 = "0.13"

@@ -4,12 +4,18 @@
 //! sntrup761 is the parameter set deployed by OpenSSH. Decapsulation is
 //! implicit-rejection: malformed-but-well-sized ciphertexts yield a
 //! pseudorandom shared secret rather than an error.
+//!
+//! Secret keys are stored as the 32-byte keygen seed rather than the expanded
+//! decapsulation key; the key pair is regenerated from the seed on use.
 
 use std::sync::Arc;
 
 use rand_core::CryptoRng;
-use sntrup::{Ciphertext, DecapsulationKey, EncapsulationKey, SntrupKem};
+use sntrup::{Ciphertext, EncapsulationKey, SntrupKem};
 use zeroize::Zeroizing;
+
+/// Length of the stored secret-key seed in bytes.
+const SEED_LENGTH: usize = 32;
 
 use crate::Result;
 use crate::alg::{AlgorithmId, KemInfo};
@@ -54,19 +60,26 @@ macro_rules! define_sntrup {
                     ind_cca: true,
                     standard: "Streamlined NTRU Prime (NIST Round 3)".into(),
                     public_key_len: sntrup::$module::PUBLIC_KEY_SIZE,
-                    secret_key_len: sntrup::$module::SECRET_KEY_SIZE,
+                    secret_key_len: SEED_LENGTH,
                     ciphertext_len: sntrup::$module::CIPHERTEXT_SIZE,
                     shared_secret_len: sntrup::$module::SHARED_SECRET_SIZE,
                 }
             }
 
-            fn generate(&self, mut rng: &mut dyn CryptoRng) -> Result<KeyPair> {
-                let (ek, dk) = SntrupKem::<$params>::generate_key(&mut rng);
-                let dk_bytes = Zeroizing::new(dk.as_ref().to_vec());
+            fn generate(&self, rng: &mut dyn CryptoRng) -> Result<KeyPair> {
+                let mut seed = Zeroizing::new([0u8; SEED_LENGTH]);
+                rng.fill_bytes(seed.as_mut());
+                let (ek, _dk) = SntrupKem::<$params>::generate_key_deterministic(&seed);
                 Ok(KeyPair {
                     public: PublicKey::from_bytes($id, ek.as_ref().to_vec()),
-                    secret: SecretKey::from_bytes($id, dk_bytes.to_vec()),
+                    secret: SecretKey::from_bytes($id, seed.to_vec()),
                 })
+            }
+
+            fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+                let seed = seed_for::<{ SEED_LENGTH }>(secret, $id)?;
+                let (ek, _dk) = SntrupKem::<$params>::generate_key_deterministic(&seed);
+                Ok(PublicKey::from_bytes($id, ek.as_ref().to_vec()))
             }
 
             fn encapsulate(
@@ -85,9 +98,8 @@ macro_rules! define_sntrup {
             }
 
             fn decapsulate(&self, secret: &SecretKey, ciphertext: &[u8]) -> Result<SharedSecret> {
-                let bytes = secret.bytes_for($id)?;
-                let dk = DecapsulationKey::<$params>::try_from(bytes)
-                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                let seed = seed_for::<{ SEED_LENGTH }>(secret, $id)?;
+                let (_ek, dk) = SntrupKem::<$params>::generate_key_deterministic(&seed);
                 let ct = Ciphertext::<$params>::try_from(ciphertext).map_err(|_| {
                     Error::InvalidLength {
                         field: "ciphertext",
@@ -126,6 +138,17 @@ define_sntrup!(
     /// sntrup1277 (NIST level 5).
     Sntrup1277Scheme, sntrup::Sntrup1277Params, sntrup1277, SNTRUP_1277, 5
 );
+
+/// Extract a fixed-length seed from a secret key.
+fn seed_for<const N: usize>(secret: &SecretKey, id: AlgorithmId) -> Result<Zeroizing<[u8; N]>> {
+    let bytes = secret.bytes_for(id)?;
+    let seed: [u8; N] = bytes.try_into().map_err(|_| Error::InvalidLength {
+        field: "secret key seed",
+        expected: N,
+        actual: bytes.len(),
+    })?;
+    Ok(Zeroizing::new(seed))
+}
 
 /// Look up a Streamlined NTRU Prime parameter set by identifier.
 #[must_use]

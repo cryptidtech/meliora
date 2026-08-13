@@ -109,6 +109,21 @@ macro_rules! define_ml_dsa {
                 Ok(sig.encode().as_slice().to_vec())
             }
 
+            fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+                let bytes = key.bytes_for($id)?;
+                let seed: Zeroizing<[u8; SEED_LEN]> =
+                    Zeroizing::new(bytes.try_into().map_err(|_| Error::InvalidLength {
+                        field: "secret key seed",
+                        expected: SEED_LEN,
+                        actual: bytes.len(),
+                    })?);
+                let sk = SigningKey::<$params>::from_seed(&Seed::from(*seed));
+                Ok(PublicKey::from_bytes(
+                    $id,
+                    sk.verifying_key().encode().as_slice().to_vec(),
+                ))
+            }
+
             fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()> {
                 let bytes = key.bytes_for($id)?;
                 let encoded = EncodedVerifyingKey::<$params>::try_from(bytes).map_err(|_| {

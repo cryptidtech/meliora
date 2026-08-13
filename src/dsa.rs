@@ -40,6 +40,17 @@ pub trait Dsa: Send + Sync {
     /// [`crate::Error::VerificationFailed`] if the signature does not verify;
     /// key-mismatch and encoding errors as for [`Self::sign`].
     fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()>;
+
+    /// Derive the public (verifying) key from a secret key, for schemes
+    /// whose secret encoding embeds or determines it.
+    ///
+    /// # Errors
+    /// [`crate::Error::UnsupportedAlgorithm`] where derivation is not
+    /// possible; key-mismatch and decoding errors otherwise.
+    fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+        let _ = key;
+        Err(crate::Error::UnsupportedAlgorithm(self.info().id))
+    }
 }
 
 /// Maximum context-string length shared by every context-supporting scheme
@@ -123,4 +134,65 @@ pub trait StatefulDsa: Send + Sync {
     /// # Errors
     /// [`crate::Error::VerificationFailed`] and encoding errors.
     fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()>;
+
+    /// Derive the public (verifying) key from a secret key state, for
+    /// schemes whose secret encoding embeds or determines it.
+    ///
+    /// # Errors
+    /// [`crate::Error::UnsupportedAlgorithm`] where derivation is not
+    /// possible; key-mismatch and decoding errors otherwise.
+    fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+        let _ = key;
+        Err(crate::Error::UnsupportedAlgorithm(self.info().id))
+    }
+}
+
+/// Queryable requirements for a scheme's pre-hash signing mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct PrehashInfo {
+    /// The digest the caller must apply to the message (e.g. `SHA-512`,
+    /// `SHAKE256-64`).
+    pub digest: std::borrow::Cow<'static, str>,
+    /// Required digest length in bytes.
+    pub digest_len: usize,
+}
+
+/// Pre-hash signing: sign a caller-computed digest instead of the message,
+/// for streaming and large-document workflows.
+///
+/// The caller hashes the message with exactly the digest named by
+/// [`DsaPrehash::prehash_info`] and passes the output. Semantics differ by
+/// family and are part of each adapter's contract:
+///
+/// - **ECDSA / RSA-PSS**: pre-hash *is* the normal signing mode — a
+///   signature over `digest(M)` verifies with the plain [`Dsa`] methods on
+///   `M` and vice versa.
+/// - **EdDSA (Ed25519ph / Ed448ph)**: RFC 8032's pre-hash variants are
+///   domain-separated — pre-hash signatures do NOT verify as pure EdDSA
+///   signatures or vice versa.
+///
+/// HashML-DSA / HashSLH-DSA (FIPS 204/205 §5.4) are not yet exposed because
+/// the backend crates do not implement them.
+pub trait DsaPrehash: Dsa {
+    /// The digest requirement for this scheme's pre-hash mode.
+    fn prehash_info(&self) -> PrehashInfo;
+
+    /// Sign a pre-computed message digest.
+    ///
+    /// # Errors
+    /// Invalid key material, wrong digest length, or backend failure.
+    fn sign_prehash(
+        &self,
+        key: &SecretKey,
+        digest: &[u8],
+        rng: &mut dyn CryptoRng,
+    ) -> Result<Vec<u8>>;
+
+    /// Verify a signature over a pre-computed message digest.
+    ///
+    /// # Errors
+    /// [`crate::Error::VerificationFailed`] or decode errors.
+    fn verify_prehash(&self, key: &PublicKey, digest: &[u8], signature: &[u8]) -> Result<()>;
 }

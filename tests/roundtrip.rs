@@ -12,11 +12,13 @@ use meliora::{Provider, SoftwareProvider};
     feature = "ml-dsa",
     feature = "p256",
     feature = "p384",
+    feature = "p521",
     feature = "k256",
     feature = "sntrup-kem",
     feature = "slh-dsa",
     feature = "hqc-kem",
     feature = "ed448",
+    feature = "x448",
     feature = "rsa",
     feature = "bls",
     feature = "lamport",
@@ -36,11 +38,13 @@ use getrandom::{SysRng, rand_core::UnwrapErr};
     feature = "ml-dsa",
     feature = "p256",
     feature = "p384",
+    feature = "p521",
     feature = "k256",
     feature = "sntrup-kem",
     feature = "slh-dsa",
     feature = "hqc-kem",
     feature = "ed448",
+    feature = "x448",
     feature = "rsa",
     feature = "bls",
     feature = "lamport",
@@ -67,6 +71,7 @@ mod ed25519 {
         let sig = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
         assert_eq!(sig.len(), dsa.info().signature_len);
         dsa.verify(&kp.public, msg, &sig).unwrap();
+        assert_eq!(dsa.public_key(&kp.secret).unwrap(), kp.public);
     }
 
     #[test]
@@ -209,6 +214,7 @@ mod frodokem {
         assert_eq!(ct.len(), kem.info().ciphertext_len);
         let ss_recipient = kem.decapsulate(&kp.secret, &ct).unwrap();
         assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes());
+        assert_eq!(kem.public_key(&kp.secret).unwrap(), kp.public);
         let _ = FRODOKEM_640_AES;
     }
 }
@@ -229,6 +235,7 @@ mod mayo {
         let sig = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
         assert_eq!(sig.len(), info.signature_len);
         dsa.verify(&kp.public, msg, &sig).unwrap();
+        assert_eq!(dsa.public_key(&kp.secret).unwrap(), kp.public);
     }
 
     #[test]
@@ -277,6 +284,7 @@ mod mlkem {
             let ss_recipient = kem.decapsulate(&kp.secret, &ct).unwrap();
             assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes(), "{id}");
             assert_eq!(ss_sender.len(), info.shared_secret_len, "{id}");
+            assert_eq!(kem.public_key(&kp.secret).unwrap(), kp.public, "{id}");
         }
     }
 
@@ -323,6 +331,7 @@ mod mldsa {
         let sig = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
         assert_eq!(sig.len(), dsa.info().signature_len);
         dsa.verify(&kp.public, msg, &sig).unwrap();
+        assert_eq!(dsa.public_key(&kp.secret).unwrap(), kp.public);
     }
 
     #[test]
@@ -383,6 +392,7 @@ mod ecdsa {
             let sig = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
             assert_eq!(sig.len(), info.signature_len, "{id}");
             dsa.verify(&kp.public, msg, &sig).unwrap();
+            assert_eq!(dsa.public_key(&kp.secret).unwrap(), kp.public, "{id}");
             assert!(!info.suf_cma, "{id}: ECDSA must not claim SUF-CMA");
         }
     }
@@ -435,6 +445,11 @@ mod sntrup {
         let ss_recipient = kem.decapsulate(&kp.secret, &ct).unwrap();
         assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes());
         assert_eq!(ss_sender.len(), info.shared_secret_len);
+        assert_eq!(
+            kp.secret.bytes_for(info.id).unwrap().len(),
+            info.secret_key_len
+        );
+        assert_eq!(kem.public_key(&kp.secret).unwrap(), kp.public);
     }
 }
 
@@ -454,6 +469,7 @@ mod hqc {
         let ss_recipient = kem.decapsulate(&kp.secret, &ct).unwrap();
         assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes());
         assert_eq!(ss_sender.len(), info.shared_secret_len);
+        assert_eq!(kem.public_key(&kp.secret).unwrap(), kp.public);
     }
 }
 
@@ -475,6 +491,7 @@ mod ed448 {
         let sig = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
         assert_eq!(sig.len(), info.signature_len);
         dsa.verify(&kp.public, msg, &sig).unwrap();
+        assert_eq!(dsa.public_key(&kp.secret).unwrap(), kp.public);
         let _ = ED448;
     }
 
@@ -557,6 +574,7 @@ mod rsa {
         let ss_recipient = kem.decapsulate(&kp.secret, &ct).unwrap();
         assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes());
         assert_eq!(ss_sender.len(), info.shared_secret_len);
+        assert_eq!(kem.public_key(&kp.secret).unwrap(), kp.public);
     }
 
     #[test]
@@ -586,6 +604,7 @@ mod rsa {
         assert_ne!(s1, s2);
         dsa.verify(&kp.public, msg, &s1).unwrap();
         dsa.verify(&kp.public, msg, &s2).unwrap();
+        assert_eq!(dsa.public_key(&kp.secret).unwrap(), kp.public);
         let mut bad = s1.clone();
         bad[0] ^= 0x01;
         assert!(dsa.verify(&kp.public, msg, &bad).is_err());
@@ -750,33 +769,87 @@ mod bls {
             ));
         }
     }
+
+    #[test]
+    fn raw_point_lengths_and_public_derivation() {
+        for id in ALGORITHMS {
+            let dsa = by_id(id).unwrap();
+            let info = dsa.info();
+            let kp = dsa.generate(&mut rng()).unwrap();
+            let sig = dsa.sign(&kp.secret, b"len check", &mut rng()).unwrap();
+            // Raw compressed points: exact fixed lengths, no scheme tag.
+            assert_eq!(sig.len(), info.signature_len, "{id}");
+            assert_eq!(kp.public.as_bytes().len(), info.public_key_len, "{id}");
+            assert_eq!(dsa.public_key(&kp.secret).unwrap(), kp.public, "{id}");
+        }
+    }
+
+    #[test]
+    fn schemes_are_domain_separated() {
+        use meliora::schemes::bls::{BLS12381_G1, BLS12381_G1_BASIC, BLS12381_G1_POP};
+        let msg = b"scheme separation";
+        let basic = by_id(BLS12381_G1_BASIC).unwrap();
+        let kp = basic.generate(&mut rng()).unwrap();
+        let sig = basic.sign(&kp.secret, msg, &mut rng()).unwrap();
+        // The same key bytes under a different scheme id must NOT verify.
+        for other in [BLS12381_G1, BLS12381_G1_POP] {
+            let dsa = by_id(other).unwrap();
+            let pk = meliora::PublicKey::from_bytes(other, kp.public.as_bytes().to_vec());
+            assert!(dsa.verify(&pk, msg, &sig).is_err(), "{other}");
+        }
+    }
+
+    /// Differential: the Basic G1 adapter must be byte-compatible with direct
+    /// blsful usage.
+    #[test]
+    fn basic_g1_matches_backend() {
+        use meliora::schemes::bls::BLS12381_G1_BASIC;
+        let dsa = by_id(BLS12381_G1_BASIC).unwrap();
+        let kp = dsa.generate(&mut rng()).unwrap();
+        let msg = b"backend differential";
+        let sig = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
+
+        let sk_arr: [u8; 32] = kp
+            .secret
+            .bytes_for(BLS12381_G1_BASIC)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let bsk = Option::<blsful::SecretKey<blsful::Bls12381G1Impl>>::from(
+            blsful::SecretKey::from_be_bytes(&sk_arr),
+        )
+        .unwrap();
+        let native = bsk.sign(blsful::SignatureSchemes::Basic, msg).unwrap();
+        use blsful::inner_types::GroupEncoding;
+        assert_eq!(sig, native.as_raw_value().to_bytes().as_ref().to_vec());
+        assert_eq!(kp.public.as_bytes().to_vec(), Vec::from(&bsk.public_key()));
+    }
 }
 
 #[cfg(feature = "lamport")]
 mod lamport {
     use super::*;
     use meliora::StatefulDsa;
-    use meliora::schemes::lamport::{LAMPORT_SHA256, LamportSha256};
+    use meliora::schemes::lamport::{LAMPORT_SHA256, lamport_sha2_256};
 
     #[test]
     fn one_time_sign_verify() {
-        let dsa = LamportSha256;
-        assert_eq!(dsa.capacity(), 1);
-        let kp = dsa.generate(&mut rng()).unwrap();
+        let dsa = lamport_sha2_256();
+        assert_eq!(StatefulDsa::capacity(&dsa), 1);
+        let kp = StatefulDsa::generate(&dsa, &mut rng()).unwrap();
         let msg = b"meliora lamport one-time";
-        let (sig, next) = dsa.sign(kp.secret, msg).unwrap();
+        let (sig, next) = StatefulDsa::sign(&dsa, kp.secret, msg).unwrap();
         // One-time: no successor state.
         assert!(next.is_none());
-        dsa.verify(&kp.public, msg, &sig).unwrap();
-        assert!(dsa.verify(&kp.public, b"other", &sig).is_err());
+        StatefulDsa::verify(&dsa, &kp.public, msg, &sig).unwrap();
+        assert!(StatefulDsa::verify(&dsa, &kp.public, b"other", &sig).is_err());
         let _ = LAMPORT_SHA256;
     }
 
     #[test]
     fn threshold_two_of_three_one_shot() {
-        use meliora::schemes::lamport::LamportThresholdSha256;
         use meliora::threshold::OneShotThresholdDsa;
-        let t = LamportThresholdSha256;
+        let t = lamport_sha2_256();
         let (group, shares) = t.deal(2, 3, &mut rng()).unwrap();
         assert_eq!(shares.len(), 3);
         let msg = b"meliora threshold lamport";
@@ -787,8 +860,8 @@ mod lamport {
         // Below threshold must not combine.
         assert!(t.combine(std::slice::from_ref(&p1)).is_err());
         let sig = t.combine(&[p1, p2]).unwrap();
-        t.verify(&group, msg, &sig).unwrap();
-        assert!(t.verify(&group, b"other", &sig).is_err());
+        OneShotThresholdDsa::verify(&t, &group, msg, &sig).unwrap();
+        assert!(OneShotThresholdDsa::verify(&t, &group, b"other", &sig).is_err());
     }
 }
 
@@ -1006,6 +1079,7 @@ mod mceliece {
         let ss_recipient = kem.decapsulate(&kp.secret, &ct).unwrap();
         assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes());
         assert_eq!(ss_sender.len(), info.shared_secret_len);
+        assert_eq!(kem.public_key(&kp.secret).unwrap(), kp.public);
     }
 
     #[test]
@@ -1068,6 +1142,14 @@ mod serde_matrix {
         matrix!(info, DsaInfo);
     }
 
+    #[cfg(feature = "x25519")]
+    #[test]
+    fn nike_info_roundtrips_all_formats() {
+        use meliora::{Nike, NikeInfo};
+        let info = meliora::schemes::x25519::X25519Nike.info();
+        matrix!(info, NikeInfo);
+    }
+
     #[test]
     fn unknown_algorithm_rejected_on_deserialize() {
         let err = serde_json::from_str::<PublicKey>(r#"{"alg":"NoSuchAlgorithm","bytes":[1,2,3]}"#)
@@ -1093,6 +1175,7 @@ mod fndsa {
         let sig = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
         assert_eq!(sig.len(), info.signature_len);
         dsa.verify(&kp.public, msg, &sig).unwrap();
+        assert_eq!(dsa.public_key(&kp.secret).unwrap(), kp.public);
         // Randomized signing: two signatures over one message differ.
         let sig2 = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
         assert_ne!(sig, sig2);
@@ -1166,7 +1249,7 @@ fn provider_lists_match_features() {
         dsas.iter()
             .filter(|a| a.as_str().starts_with("ECDSA"))
             .count(),
-        3
+        4
     );
 
     for id in kems {
@@ -1198,4 +1281,271 @@ fn provider_lists_match_features() {
         p.stateful_dsa(meliora::AlgorithmId::new("NoSuchStateful"))
             .is_none()
     );
+}
+
+#[cfg(any(
+    feature = "x25519",
+    feature = "x448",
+    feature = "p256",
+    feature = "p384",
+    feature = "p521",
+    feature = "k256"
+))]
+mod nike {
+    use super::*;
+    use meliora::{Nike, Provider, SoftwareProvider};
+
+    fn check(nike: &dyn Nike) {
+        let info = nike.info();
+        let a = nike.generate(&mut rng()).unwrap();
+        let b = nike.generate(&mut rng()).unwrap();
+        assert_eq!(a.public.as_bytes().len(), info.public_key_len);
+        assert_eq!(
+            a.secret.bytes_for(info.id).unwrap().len(),
+            info.secret_key_len
+        );
+        // Symmetry: agree(a, B) == agree(b, A).
+        let ss_ab = nike.agree(&a.secret, &b.public).unwrap();
+        let ss_ba = nike.agree(&b.secret, &a.public).unwrap();
+        assert_eq!(ss_ab.as_bytes(), ss_ba.as_bytes());
+        assert_eq!(ss_ab.len(), info.shared_secret_len);
+        // Public derivation matches the generated public key.
+        assert_eq!(nike.public_key(&a.secret).unwrap(), a.public);
+    }
+
+    #[test]
+    fn all_enabled_nikes_agree_symmetrically() {
+        let p = SoftwareProvider::new();
+        let ids = p.nike_algorithms();
+        assert!(!ids.is_empty());
+        for id in ids {
+            let nike = p.nike(id).unwrap();
+            check(nike.as_ref());
+        }
+    }
+
+    #[cfg(feature = "x25519")]
+    #[test]
+    fn x25519_rejects_non_contributory_peer() {
+        use meliora::PublicKey;
+        use meliora::schemes::x25519::{X25519, X25519Nike};
+        let kp = X25519Nike.generate(&mut rng()).unwrap();
+        // The all-zero point is low-order: DH yields all-zero output.
+        let zero = PublicKey::from_bytes(X25519, vec![0u8; 32]);
+        assert!(matches!(
+            X25519Nike.agree(&kp.secret, &zero),
+            Err(meliora::Error::NonContributory)
+        ));
+    }
+
+    #[cfg(feature = "x448")]
+    #[test]
+    fn x448_rejects_non_contributory_peer() {
+        use meliora::PublicKey;
+        use meliora::schemes::x448::{X448, X448Nike};
+        let kp = X448Nike.generate(&mut rng()).unwrap();
+        let zero = PublicKey::from_bytes(X448, vec![0u8; 56]);
+        assert!(matches!(
+            X448Nike.agree(&kp.secret, &zero),
+            Err(meliora::Error::NonContributory)
+        ));
+    }
+
+    /// Differential: `agree` must equal the backend crate's native DH on the
+    /// same keys — this pins the ECIES migration to the pre-migration math.
+    #[cfg(feature = "x25519")]
+    #[test]
+    fn x25519_agree_matches_backend() {
+        use meliora::schemes::x25519::{X25519, X25519Nike};
+        let a = X25519Nike.generate(&mut rng()).unwrap();
+        let b = X25519Nike.generate(&mut rng()).unwrap();
+        let ss = X25519Nike.agree(&a.secret, &b.public).unwrap();
+        let sk: [u8; 32] = a.secret.bytes_for(X25519).unwrap().try_into().unwrap();
+        let pk: [u8; 32] = b.public.as_bytes().try_into().unwrap();
+        let native =
+            x25519_dalek::StaticSecret::from(sk).diffie_hellman(&x25519_dalek::PublicKey::from(pk));
+        assert_eq!(ss.as_bytes(), native.as_bytes());
+    }
+
+    #[cfg(feature = "x448")]
+    #[test]
+    fn x448_agree_matches_backend() {
+        use ed448_goldilocks_plus::x448;
+        use meliora::schemes::x448::{X448, X448Nike};
+        let a = X448Nike.generate(&mut rng()).unwrap();
+        let b = X448Nike.generate(&mut rng()).unwrap();
+        let ss = X448Nike.agree(&a.secret, &b.public).unwrap();
+        let sk: [u8; 56] = a.secret.bytes_for(X448).unwrap().try_into().unwrap();
+        let pk: [u8; 56] = b.public.as_bytes().try_into().unwrap();
+        let native = x448::StaticSecret::from(sk).diffie_hellman(&x448::PublicKey::from(pk));
+        assert_eq!(ss.as_bytes(), native.as_bytes());
+    }
+
+    macro_rules! weierstrass_differential {
+        ($name:ident, $curve:ident, $id:path, $nike:expr) => {
+            #[test]
+            fn $name() {
+                let a = $nike.generate(&mut rng()).unwrap();
+                let b = $nike.generate(&mut rng()).unwrap();
+                let ss = $nike.agree(&a.secret, &b.public).unwrap();
+                let sk = $curve::SecretKey::from_slice(a.secret.bytes_for($id).unwrap()).unwrap();
+                let pk = $curve::PublicKey::from_sec1_bytes(b.public.as_bytes()).unwrap();
+                let native = $curve::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
+                assert_eq!(ss.as_bytes(), native.raw_secret_bytes().as_slice());
+                // Fixed-width output: no leading-zero stripping.
+                assert_eq!(ss.len(), $nike.info().shared_secret_len);
+            }
+        };
+    }
+
+    #[cfg(feature = "p256")]
+    weierstrass_differential!(
+        p256_agree_matches_backend,
+        p256,
+        meliora::schemes::ecdh::ECDH_P256,
+        meliora::schemes::ecdh::EcdhP256
+    );
+    #[cfg(feature = "p384")]
+    weierstrass_differential!(
+        p384_agree_matches_backend,
+        p384,
+        meliora::schemes::ecdh::ECDH_P384,
+        meliora::schemes::ecdh::EcdhP384
+    );
+    #[cfg(feature = "p521")]
+    weierstrass_differential!(
+        p521_agree_matches_backend,
+        p521,
+        meliora::schemes::ecdh::ECDH_P521,
+        meliora::schemes::ecdh::EcdhP521
+    );
+    #[cfg(feature = "k256")]
+    weierstrass_differential!(
+        secp256k1_agree_matches_backend,
+        k256,
+        meliora::schemes::ecdh::ECDH_SECP256K1,
+        meliora::schemes::ecdh::EcdhSecp256k1
+    );
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn nike_names_resolve_in_lookup() {
+        // AlgorithmId deserialization goes through schemes::lookup; a Nike
+        // name must resolve for serde round-trips of Nike-tagged keys.
+        let p = SoftwareProvider::new();
+        for id in p.nike_algorithms() {
+            let json = format!("\"{}\"", id.as_str());
+            let back: meliora::AlgorithmId = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, id);
+        }
+    }
+}
+
+#[cfg(any(feature = "ml-dsa", feature = "ml-kem", feature = "ecdsa"))]
+mod policy {
+    use meliora::{Policy, Provider, SoftwareProvider};
+
+    /// The exact deployment question behind this helper: ML-DSA-44 is level 2
+    /// and stays available in the build, but a level-3 floor must exclude it
+    /// while keeping 65/87.
+    #[cfg(feature = "ml-dsa")]
+    #[test]
+    fn level_floor_gates_mldsa44() {
+        use meliora::schemes::mldsa::{ML_DSA_44, ML_DSA_65, ML_DSA_87};
+        let p = SoftwareProvider::new();
+        let policy = Policy::new().with_min_nist_level(3);
+        let permitted = p.dsa_algorithms_permitted(&policy);
+        assert!(!permitted.contains(&ML_DSA_44));
+        assert!(permitted.contains(&ML_DSA_65));
+        assert!(permitted.contains(&ML_DSA_87));
+        // Permissive default keeps 44.
+        assert!(
+            p.dsa_algorithms_permitted(&Policy::new())
+                .contains(&ML_DSA_44)
+        );
+    }
+
+    /// SUF-CMA-only excludes malleable-signature schemes (ECDSA) while
+    /// keeping strongly unforgeable ones.
+    #[cfg(all(feature = "ecdsa", feature = "ml-dsa"))]
+    #[test]
+    fn suf_cma_only_excludes_ecdsa() {
+        use meliora::schemes::ecdsa::ECDSA_P256;
+        use meliora::schemes::mldsa::ML_DSA_65;
+        let p = SoftwareProvider::new();
+        let policy = Policy::new().require_suf_cma();
+        let permitted = p.dsa_algorithms_permitted(&policy);
+        assert!(!permitted.contains(&ECDSA_P256));
+        assert!(permitted.contains(&ML_DSA_65));
+    }
+
+    /// A level floor excludes classical KEMs unless classical is explicitly
+    /// permitted (the hybrid-deployment escape hatch).
+    #[cfg(all(feature = "ml-kem", feature = "x25519"))]
+    #[test]
+    fn classical_kems_gated_by_level_floor() {
+        use meliora::schemes::mlkem::ML_KEM_768;
+        use meliora::schemes::x25519::DHKEM_X25519_HKDF_SHA256;
+        let p = SoftwareProvider::new();
+        let strict = Policy::new().with_min_nist_level(1);
+        let permitted = p.kem_algorithms_permitted(&strict);
+        assert!(!permitted.contains(&DHKEM_X25519_HKDF_SHA256));
+        assert!(permitted.contains(&ML_KEM_768));
+
+        let hybrid_friendly = Policy::new().with_min_nist_level(1).permitting_classical();
+        let permitted = p.kem_algorithms_permitted(&hybrid_friendly);
+        assert!(permitted.contains(&DHKEM_X25519_HKDF_SHA256));
+        assert!(permitted.contains(&ML_KEM_768));
+    }
+}
+
+#[cfg(any(feature = "ecdsa", feature = "rsa"))]
+mod prehash {
+    use super::*;
+
+    /// ECDSA pre-hash is the normal mode: prehash signatures equal (RFC
+    /// 6979 deterministic) and cross-verify with the plain Dsa methods.
+    #[cfg(feature = "p256")]
+    #[test]
+    fn ecdsa_prehash_is_pure_mode() {
+        use meliora::schemes::ecdsa::EcdsaP256;
+        use meliora::{Dsa as _, DsaPrehash as _};
+        use sha2::{Digest, Sha256};
+        let dsa = EcdsaP256;
+        let kp = dsa.generate(&mut rng()).unwrap();
+        let msg = b"large document stand-in";
+        let digest = Sha256::digest(msg);
+
+        let pure = dsa.sign(&kp.secret, msg, &mut rng()).unwrap();
+        let pre = dsa.sign_prehash(&kp.secret, &digest, &mut rng()).unwrap();
+        assert_eq!(pure, pre);
+        dsa.verify_prehash(&kp.public, &digest, &pure).unwrap();
+        dsa.verify(&kp.public, msg, &pre).unwrap();
+    }
+
+    /// RSA-PSS pre-hash signatures cross-verify with the plain methods
+    /// (salted, so bytes differ run to run).
+    #[cfg(feature = "rsa")]
+    #[test]
+    fn rsa_pss_prehash_cross_verifies() {
+        use meliora::schemes::rsa::{RSA_2048_PSS, dsa_by_id};
+        use meliora::{Provider, SoftwareProvider};
+        use sha2::{Digest, Sha256};
+        let p = SoftwareProvider::new();
+        let dsa = dsa_by_id(RSA_2048_PSS).unwrap();
+        let kp = dsa.generate(&mut rng()).unwrap();
+        let msg = b"large document stand-in";
+        let digest = Sha256::digest(msg);
+
+        let pre = p
+            .dsa_prehash(RSA_2048_PSS)
+            .unwrap()
+            .sign_prehash(&kp.secret, &digest, &mut rng())
+            .unwrap();
+        dsa.verify(&kp.public, msg, &pre).unwrap();
+        p.dsa_prehash(RSA_2048_PSS)
+            .unwrap()
+            .verify_prehash(&kp.public, &digest, &pre)
+            .unwrap();
+    }
 }

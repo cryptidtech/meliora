@@ -103,3 +103,61 @@ impl Kem for DhKemX25519 {
         derive(&dh, ciphertext, &pk_r)
     }
 }
+
+/// Identifier for raw X25519 key agreement (RFC 7748).
+pub const X25519: AlgorithmId = AlgorithmId::new("X25519");
+
+/// Raw X25519 non-interactive key exchange (RFC 7748).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct X25519Nike;
+
+impl crate::nike::Nike for X25519Nike {
+    fn info(&self) -> crate::nike::NikeInfo {
+        crate::nike::NikeInfo {
+            id: X25519,
+            standard: "RFC 7748".into(),
+            public_key_len: KEY_LEN,
+            secret_key_len: KEY_LEN,
+            shared_secret_len: KEY_LEN,
+        }
+    }
+
+    fn generate(&self, rng: &mut dyn CryptoRng) -> Result<KeyPair> {
+        let mut seed = Zeroizing::new([0u8; KEY_LEN]);
+        rng.fill_bytes(seed.as_mut());
+        let sk = StaticSecret::from(*seed);
+        let pk = XPublicKey::from(&sk);
+        Ok(KeyPair {
+            public: PublicKey::from_bytes(X25519, pk.as_bytes().to_vec()),
+            secret: SecretKey::from_bytes(X25519, seed.to_vec()),
+        })
+    }
+
+    fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+        let sk_bytes = key_array(secret.bytes_for(X25519)?, "secret key")?;
+        let sk = StaticSecret::from(sk_bytes);
+        Ok(PublicKey::from_bytes(
+            X25519,
+            XPublicKey::from(&sk).as_bytes().to_vec(),
+        ))
+    }
+
+    fn agree(&self, secret: &SecretKey, peer: &PublicKey) -> Result<SharedSecret> {
+        let sk_bytes = key_array(secret.bytes_for(X25519)?, "secret key")?;
+        let pk_bytes = key_array(peer.bytes_for(X25519)?, "public key")?;
+        let dh = StaticSecret::from(sk_bytes).diffie_hellman(&XPublicKey::from(pk_bytes));
+        if dh.as_bytes() == &[0u8; KEY_LEN] {
+            return Err(Error::NonContributory);
+        }
+        Ok(SharedSecret::new(dh.as_bytes().to_vec()))
+    }
+}
+
+/// Look up the X25519 NIKE by identifier.
+#[must_use]
+pub fn nike_by_id(id: AlgorithmId) -> Option<std::sync::Arc<dyn crate::nike::Nike>> {
+    match id {
+        X25519 => Some(std::sync::Arc::new(X25519Nike)),
+        _ => None,
+    }
+}

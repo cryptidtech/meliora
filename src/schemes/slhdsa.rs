@@ -153,6 +153,21 @@ macro_rules! define_slh_dsa {
                 vk.try_verify_with_context(message, &self.context, &sig)
                     .map_err(|_| Error::VerificationFailed)
             }
+
+            fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+                let bytes = key.bytes_for($id)?;
+                let sk = SigningKey::<$params>::try_from(bytes).map_err(|_| {
+                    Error::InvalidLength {
+                        field: "secret key",
+                        expected: 4 * $n,
+                        actual: bytes.len(),
+                    }
+                })?;
+                Ok(PublicKey::from_bytes(
+                    $id,
+                    sk.verifying_key().to_bytes().as_slice().to_vec(),
+                ))
+            }
         }
     };
 }

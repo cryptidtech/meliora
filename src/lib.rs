@@ -37,6 +37,8 @@ pub mod dsa;
 pub mod error;
 pub mod kem;
 pub mod key;
+pub mod nike;
+pub mod policy;
 pub mod provider;
 pub mod schemes;
 pub mod threshold;
@@ -45,10 +47,12 @@ pub mod threshold;
 pub(crate) mod rng06;
 
 pub use alg::{AlgorithmId, DsaInfo, KemInfo};
-pub use dsa::{ContextDsa, Dsa, MAX_CONTEXT_LEN, StatefulDsa};
+pub use dsa::{ContextDsa, Dsa, DsaPrehash, MAX_CONTEXT_LEN, PrehashInfo, StatefulDsa};
 pub use error::Error;
 pub use kem::{Kem, KemDerand};
 pub use key::{KeyPair, PublicKey, SecretKey, SharedSecret};
+pub use nike::{Nike, NikeInfo};
+pub use policy::Policy;
 pub use provider::{Provider, SoftwareProvider};
 
 /// Convenience alias for fallible Meliora operations.

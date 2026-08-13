@@ -1,0 +1,53 @@
+[package]
+name = "meliora-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.meliora]
+path = ".."
+features = ["full"]
+
+
+[[bin]]
+name = "kem_decapsulate"
+path = "fuzz_targets/kem_decapsulate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dsa_verify"
+path = "fuzz_targets/dsa_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nike_agree"
+path = "fuzz_targets/nike_agree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_decode"
+path = "fuzz_targets/key_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "context_dsa"
+path = "fuzz_targets/context_dsa.rs"
+test = false
+doc = false
+bench = false

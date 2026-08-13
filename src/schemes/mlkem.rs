@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 use crate::Result;
 use crate::alg::{AlgorithmId, KemInfo};
 use crate::error::Error;
-use crate::kem::Kem;
+use crate::kem::{Kem, KemDerand};
 use crate::key::{KeyPair, PublicKey, SecretKey, SharedSecret};
 
 /// Identifier for ML-KEM-512.
@@ -86,6 +86,21 @@ macro_rules! define_ml_kem {
                 ))
             }
 
+            fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+                let bytes = secret.bytes_for($id)?;
+                let seed: Zeroizing<[u8; SEED_LEN]> =
+                    Zeroizing::new(bytes.try_into().map_err(|_| Error::InvalidLength {
+                        field: "secret key seed",
+                        expected: SEED_LEN,
+                        actual: bytes.len(),
+                    })?);
+                let dk = DecapsulationKey::<$params>::from_seed(Seed::from(*seed));
+                Ok(PublicKey::from_bytes(
+                    $id,
+                    dk.encapsulation_key().to_bytes().as_slice().to_vec(),
+                ))
+            }
+
             fn decapsulate(&self, secret: &SecretKey, ciphertext: &[u8]) -> Result<SharedSecret> {
                 let bytes = secret.bytes_for($id)?;
                 let seed: Zeroizing<[u8; SEED_LEN]> =
@@ -103,6 +118,56 @@ macro_rules! define_ml_kem {
                         actual: ciphertext.len(),
                     })?;
                 Ok(SharedSecret::new(ss.as_slice().to_vec()))
+            }
+        }
+
+        impl KemDerand for $adapter {
+            fn keypair_seed_len(&self) -> usize {
+                SEED_LEN
+            }
+
+            fn encapsulation_seed_len(&self) -> usize {
+                32
+            }
+
+            fn generate_from_seed(&self, seed: &[u8]) -> Result<KeyPair> {
+                let seed: Zeroizing<[u8; SEED_LEN]> =
+                    Zeroizing::new(seed.try_into().map_err(|_| Error::InvalidLength {
+                        field: "keypair seed",
+                        expected: SEED_LEN,
+                        actual: seed.len(),
+                    })?);
+                let dk = DecapsulationKey::<$params>::from_seed(Seed::from(*seed));
+                let ek = dk.encapsulation_key().to_bytes();
+                Ok(KeyPair {
+                    public: PublicKey::from_bytes($id, ek.as_slice().to_vec()),
+                    secret: SecretKey::from_bytes($id, seed.to_vec()),
+                })
+            }
+
+            fn encapsulate_derand(
+                &self,
+                recipient: &PublicKey,
+                seed: &[u8],
+            ) -> Result<(Vec<u8>, SharedSecret)> {
+                let bytes = recipient.bytes_for($id)?;
+                let encoded = Array::try_from(bytes).map_err(|_| Error::InvalidLength {
+                    field: "recipient public key",
+                    expected: $ek_len,
+                    actual: bytes.len(),
+                })?;
+                let ek = EncapsulationKey::<$params>::new(&encoded)
+                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                let m: [u8; 32] = seed.try_into().map_err(|_| Error::InvalidLength {
+                    field: "encapsulation seed",
+                    expected: 32,
+                    actual: seed.len(),
+                })?;
+                let (ct, ss) = ek.encapsulate_deterministic(&Array::from(m));
+                Ok((
+                    ct.as_slice().to_vec(),
+                    SharedSecret::new(ss.as_slice().to_vec()),
+                ))
             }
         }
     };

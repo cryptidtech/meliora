@@ -136,6 +136,16 @@ impl Kem for FrodoKem {
         ))
     }
 
+    fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+        let dk_bytes = secret.bytes_for(self.id)?;
+        let dk = self
+            .alg
+            .decryption_key_from_bytes(dk_bytes)
+            .map_err(|e| Error::InvalidKey(e.to_string()))?;
+        let ek = self.alg.encryption_key_from_decryption_key(&dk);
+        Ok(PublicKey::from_bytes(self.id, ek.as_ref().to_vec()))
+    }
+
     fn decapsulate(&self, secret: &SecretKey, ciphertext: &[u8]) -> Result<SharedSecret> {
         let dk_bytes = secret.bytes_for(self.id)?;
         let dk = self

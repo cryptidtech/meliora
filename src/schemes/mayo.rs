@@ -104,6 +104,16 @@ impl<P: MayoParameter> Dsa for Mayo<P> {
         Ok(sig.as_ref().to_vec())
     }
 
+    fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+        let bytes = key.bytes_for(Self::id())?;
+        let kp =
+            MayoKeyPair::<P>::from_seed(bytes).map_err(|e| Error::InvalidKey(e.to_string()))?;
+        Ok(PublicKey::from_bytes(
+            Self::id(),
+            kp.verifying_key().as_ref().to_vec(),
+        ))
+    }
+
     fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()> {
         let bytes = key.bytes_for(Self::id())?;
         let vk = MayoVerifyingKey::<P>::try_from(bytes).map_err(|_| Error::InvalidLength {

@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::Result;
 use crate::alg::{AlgorithmId, DsaInfo};
-use crate::dsa::{ContextDsa, Dsa};
+use crate::dsa::{ContextDsa, Dsa, DsaPrehash, PrehashInfo};
 use crate::error::Error;
 use crate::key::{KeyPair, PublicKey, SecretKey};
 
@@ -73,6 +73,21 @@ impl Dsa for Ed448 {
         Ok(sig.to_bytes().to_vec())
     }
 
+    fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+        let bytes = key.bytes_for(ED448)?;
+        let seed: Zeroizing<[u8; SECRET_LEN]> =
+            Zeroizing::new(bytes.try_into().map_err(|_| Error::InvalidLength {
+                field: "secret key",
+                expected: SECRET_LEN,
+                actual: bytes.len(),
+            })?);
+        let sk = SigningKey::from_bytes(&(*seed).into());
+        Ok(PublicKey::from_bytes(
+            ED448,
+            sk.verifying_key().to_bytes().as_slice().to_vec(),
+        ))
+    }
+
     fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()> {
         let bytes = key.bytes_for(ED448)?;
         let encoded: [u8; PUBLIC_LEN] = bytes.try_into().map_err(|_| Error::InvalidLength {
@@ -104,5 +119,72 @@ impl ContextDsa for Ed448 {
 
     fn context(&self) -> &[u8] {
         &self.context
+    }
+}
+
+/// Replays a caller-supplied 64-byte digest through goldilocks'
+/// [`ed448_goldilocks_plus::PreHash`] interface.
+struct FixedPrehash64([u8; 64]);
+
+impl ed448_goldilocks_plus::PreHash for FixedPrehash64 {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        out.copy_from_slice(&self.0);
+    }
+}
+
+impl DsaPrehash for Ed448 {
+    fn prehash_info(&self) -> PrehashInfo {
+        PrehashInfo {
+            digest: "SHAKE256-64".into(),
+            digest_len: 64,
+        }
+    }
+
+    /// Ed448ph (RFC 8032 §5.2) bound to this instance's context. Pre-hash
+    /// signatures are domain-separated from pure Ed448 signatures.
+    fn sign_prehash(
+        &self,
+        key: &SecretKey,
+        digest: &[u8],
+        _rng: &mut dyn CryptoRng,
+    ) -> Result<Vec<u8>> {
+        let ph: [u8; 64] = digest.try_into().map_err(|_| Error::InvalidLength {
+            field: "message digest",
+            expected: 64,
+            actual: digest.len(),
+        })?;
+        let bytes = key.bytes_for(ED448)?;
+        let seed: Zeroizing<[u8; SECRET_LEN]> =
+            Zeroizing::new(bytes.try_into().map_err(|_| Error::InvalidLength {
+                field: "secret key",
+                expected: SECRET_LEN,
+                actual: bytes.len(),
+            })?);
+        let sk = SigningKey::from_bytes(&(*seed).into());
+        let ctx = (!self.context.is_empty()).then_some(self.context.as_slice());
+        let sig = sk
+            .sign_prehashed(ctx, FixedPrehash64(ph))
+            .map_err(|e| Error::Backend(e.to_string()))?;
+        Ok(sig.to_bytes().to_vec())
+    }
+
+    fn verify_prehash(&self, key: &PublicKey, digest: &[u8], signature: &[u8]) -> Result<()> {
+        let ph: [u8; 64] = digest.try_into().map_err(|_| Error::InvalidLength {
+            field: "message digest",
+            expected: 64,
+            actual: digest.len(),
+        })?;
+        let bytes = key.bytes_for(ED448)?;
+        let encoded: [u8; PUBLIC_LEN] = bytes.try_into().map_err(|_| Error::InvalidLength {
+            field: "public key",
+            expected: PUBLIC_LEN,
+            actual: bytes.len(),
+        })?;
+        let vk =
+            VerifyingKey::from_bytes(&encoded).map_err(|e| Error::InvalidKey(e.to_string()))?;
+        let sig = Signature::try_from(signature).map_err(|e| Error::InvalidKey(e.to_string()))?;
+        let ctx = (!self.context.is_empty()).then_some(self.context.as_slice());
+        vk.verify_prehashed(&sig, ctx, FixedPrehash64(ph))
+            .map_err(|_| Error::VerificationFailed)
     }
 }

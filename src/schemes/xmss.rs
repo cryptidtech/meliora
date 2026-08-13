@@ -82,6 +82,16 @@ macro_rules! define_xmss {
                 ))
             }
 
+            fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+                let bytes = key.bytes_for($id)?;
+                let sk = SigningKey::<$params>::try_from(bytes)
+                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                Ok(PublicKey::from_bytes(
+                    $id,
+                    VerifyingKey::<$params>::from(&sk).as_ref().to_vec(),
+                ))
+            }
+
             fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()> {
                 let bytes = key.bytes_for($id)?;
                 let vk = VerifyingKey::<$params>::try_from(bytes)

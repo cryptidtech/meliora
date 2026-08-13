@@ -223,6 +223,20 @@ pub trait OneShotThresholdDsa: Send + Sync {
         rng: &mut dyn CryptoRng,
     ) -> Result<(PublicKey, Vec<KeyShare>)>;
 
+    /// Split an existing (unused) one-time key into `shares` shares with
+    /// reconstruction threshold `threshold` — dealing by the current key
+    /// holder rather than generating fresh material.
+    ///
+    /// # Errors
+    /// Invalid parameters, used keys, or scheme failures.
+    fn split(
+        &self,
+        secret: &SecretKey,
+        threshold: u16,
+        shares: u16,
+        rng: &mut dyn CryptoRng,
+    ) -> Result<Vec<KeyShare>>;
+
     /// Produce a partial signature over `message`, consuming the share.
     ///
     /// # Errors

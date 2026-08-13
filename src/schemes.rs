@@ -25,8 +25,11 @@ pub mod mayo;
 #[cfg(feature = "mceliece-kem")]
 pub mod mceliece;
 
-#[cfg(any(feature = "p256", feature = "p384", feature = "k256"))]
+#[cfg(any(feature = "p256", feature = "p384", feature = "k256", feature = "p521"))]
 pub mod ecdsa;
+
+#[cfg(any(feature = "p256", feature = "p384", feature = "p521", feature = "k256"))]
+pub mod ecdh;
 
 #[cfg(feature = "ml-kem")]
 pub mod mlkem;
@@ -45,6 +48,9 @@ pub mod p384kem;
 
 #[cfg(feature = "hybrid")]
 pub mod hybrid;
+
+#[cfg(feature = "hybrid")]
+pub mod xwing;
 
 #[cfg(feature = "bls")]
 pub mod bls;
@@ -73,6 +79,9 @@ pub mod sntrup;
 #[cfg(feature = "x25519")]
 pub mod x25519;
 
+#[cfg(feature = "x448")]
+pub mod x448;
+
 /// Resolve an algorithm name against everything this build knows.
 #[cfg(feature = "serde")]
 pub(crate) fn lookup(name: &str) -> Option<crate::AlgorithmId> {
@@ -84,5 +93,6 @@ pub(crate) fn lookup(name: &str) -> Option<crate::AlgorithmId> {
         .chain(p.stateful_dsa_algorithms())
         .chain(p.dkg_algorithms())
         .chain(p.threshold_dsa_algorithms())
+        .chain(p.nike_algorithms())
         .find(|a| a.as_str() == name)
 }

@@ -138,9 +138,14 @@ impl Kem for HybridKem {
         let b = self.second.info();
         KemInfo {
             id: self.id,
-            // The hybrid inherits the PQ side's claimed level (the classical
-            // side contributes no post-quantum security).
-            claimed_nist_level: a.claimed_nist_level.max(b.claimed_nist_level),
+            // A classical side (no claim) contributes no post-quantum
+            // security, so the hybrid inherits the PQ side's level; if both
+            // sides ever claim PQ levels, the hybrid is only as strong as
+            // the weaker claim.
+            claimed_nist_level: match (a.claimed_nist_level, b.claimed_nist_level) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (x, y) => x.or(y),
+            },
             ind_cca: a.ind_cca && b.ind_cca,
             standard: "Meliora hybrid combiner v1 (X-Wing pattern)".into(),
             public_key_len: a.public_key_len + b.public_key_len,

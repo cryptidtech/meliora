@@ -37,6 +37,18 @@ pub trait Kem: Send + Sync {
         rng: &mut dyn CryptoRng,
     ) -> Result<(Vec<u8>, SharedSecret)>;
 
+    /// Derive the public (encapsulation) key from a secret key, for schemes
+    /// whose secret-key encoding embeds or determines it.
+    ///
+    /// # Errors
+    /// [`crate::Error::UnsupportedAlgorithm`] for schemes whose secret
+    /// encoding cannot yield the public key; key-mismatch and decoding
+    /// errors otherwise.
+    fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+        let _ = secret;
+        Err(crate::Error::UnsupportedAlgorithm(self.info().id))
+    }
+
     /// Decapsulate `ciphertext` with `secret`, recovering the shared secret.
     ///
     /// Error behavior is algorithm-defined: implicit-rejection KEMs (ML-KEM)

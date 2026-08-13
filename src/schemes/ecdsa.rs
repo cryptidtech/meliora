@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::Result;
 use crate::alg::{AlgorithmId, DsaInfo};
-use crate::dsa::Dsa;
+use crate::dsa::{Dsa, DsaPrehash, PrehashInfo};
 use crate::error::Error;
 use crate::key::{KeyPair, PublicKey, SecretKey};
 
@@ -27,6 +27,9 @@ pub const ECDSA_P384: AlgorithmId = AlgorithmId::new("ECDSA-P384");
 /// Identifier for ECDSA over secp256k1 with SHA-256.
 #[cfg(feature = "k256")]
 pub const ECDSA_SECP256K1: AlgorithmId = AlgorithmId::new("ECDSA-secp256k1");
+/// Identifier for ECDSA over P-521 with SHA-512.
+#[cfg(feature = "p521")]
+pub const ECDSA_P521: AlgorithmId = AlgorithmId::new("ECDSA-P521");
 
 /// All ECDSA curves enabled in this build.
 #[must_use]
@@ -39,6 +42,8 @@ pub fn algorithms() -> Vec<AlgorithmId> {
     ids.extend([ECDSA_P384]);
     #[cfg(feature = "k256")]
     ids.extend([ECDSA_SECP256K1]);
+    #[cfg(feature = "p521")]
+    ids.extend([ECDSA_P521]);
     ids
 }
 
@@ -57,12 +62,16 @@ pub fn by_id(id: AlgorithmId) -> Option<Arc<dyn Dsa>> {
     if id == ECDSA_SECP256K1 {
         return Some(Arc::new(EcdsaSecp256k1));
     }
+    #[cfg(feature = "p521")]
+    if id == ECDSA_P521 {
+        return Some(Arc::new(EcdsaP521));
+    }
     let _ = id;
     None
 }
 
 macro_rules! define_ecdsa {
-    ($(#[$doc:meta])* $adapter:ident, $curve:ident, $id:expr, $std:literal, $sk_len:literal, $pk_len:literal, $sig_len:literal) => {
+    ($(#[$doc:meta])* $adapter:ident, $curve:ident, $id:expr, $std:literal, $sk_len:literal, $pk_len:literal, $sig_len:literal, $top_mask:literal, $ph_name:literal, $ph_len:literal) => {
         $(#[$doc])*
         #[derive(Debug, Default, Clone, Copy)]
         pub struct $adapter;
@@ -88,6 +97,9 @@ macro_rules! define_ecdsa {
                 // scalar; failure probability per draw is negligible.
                 for _ in 0..64 {
                     rng.fill_bytes(bytes.as_mut());
+                    // Constrain the top byte to the curve's bit length so
+                    // rejection sampling converges (matters for P-521).
+                    bytes[0] &= $top_mask;
                     if let Ok(sk) = $curve::ecdsa::SigningKey::from_slice(bytes.as_ref()) {
                         let vk = $curve::ecdsa::VerifyingKey::from(&sk);
                         let sec1 = vk.to_sec1_point(true);
@@ -114,6 +126,17 @@ macro_rules! define_ecdsa {
                 Ok(sig.to_bytes().to_vec())
             }
 
+            fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+                let bytes = key.bytes_for($id)?;
+                let sk = $curve::ecdsa::SigningKey::from_slice(bytes)
+                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                let vk = $curve::ecdsa::VerifyingKey::from(&sk);
+                Ok(PublicKey::from_bytes(
+                    $id,
+                    vk.to_sec1_point(true).as_bytes().to_vec(),
+                ))
+            }
+
             fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()> {
                 let bytes = key.bytes_for($id)?;
                 let vk = $curve::ecdsa::VerifyingKey::from_sec1_bytes(bytes)
@@ -129,21 +152,81 @@ macro_rules! define_ecdsa {
                 vk.verify(message, &sig).map_err(|_| Error::VerificationFailed)
             }
         }
+
+        impl DsaPrehash for $adapter {
+            fn prehash_info(&self) -> PrehashInfo {
+                PrehashInfo {
+                    digest: $ph_name.into(),
+                    digest_len: $ph_len,
+                }
+            }
+
+            fn sign_prehash(
+                &self,
+                key: &SecretKey,
+                digest: &[u8],
+                _rng: &mut dyn CryptoRng,
+            ) -> Result<Vec<u8>> {
+                use $curve::ecdsa::signature::hazmat::PrehashSigner;
+                if digest.len() != $ph_len {
+                    return Err(Error::InvalidLength {
+                        field: "message digest",
+                        expected: $ph_len,
+                        actual: digest.len(),
+                    });
+                }
+                let bytes = key.bytes_for($id)?;
+                let sk = $curve::ecdsa::SigningKey::from_slice(bytes)
+                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                let sig: $curve::ecdsa::Signature = sk
+                    .sign_prehash(digest)
+                    .map_err(|e| Error::Backend(e.to_string()))?;
+                Ok(sig.to_bytes().to_vec())
+            }
+
+            fn verify_prehash(
+                &self,
+                key: &PublicKey,
+                digest: &[u8],
+                signature: &[u8],
+            ) -> Result<()> {
+                use $curve::ecdsa::signature::hazmat::PrehashVerifier;
+                if digest.len() != $ph_len {
+                    return Err(Error::InvalidLength {
+                        field: "message digest",
+                        expected: $ph_len,
+                        actual: digest.len(),
+                    });
+                }
+                let bytes = key.bytes_for($id)?;
+                let vk = $curve::ecdsa::VerifyingKey::from_sec1_bytes(bytes)
+                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                let sig = $curve::ecdsa::Signature::from_slice(signature)
+                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                vk.verify_prehash(digest, &sig)
+                    .map_err(|_| Error::VerificationFailed)
+            }
+        }
     };
 }
 
 #[cfg(feature = "p256")]
 define_ecdsa!(
     /// ECDSA over NIST P-256 (SHA-256, RFC 6979 deterministic).
-    EcdsaP256, p256, ECDSA_P256, "FIPS 186-5 (P-256)", 32, 33, 64
+    EcdsaP256, p256, ECDSA_P256, "FIPS 186-5 (P-256)", 32, 33, 64, 0xFF, "SHA-256", 32
 );
 #[cfg(feature = "p384")]
 define_ecdsa!(
     /// ECDSA over NIST P-384 (SHA-384, RFC 6979 deterministic).
-    EcdsaP384, p384, ECDSA_P384, "FIPS 186-5 (P-384)", 48, 49, 96
+    EcdsaP384, p384, ECDSA_P384, "FIPS 186-5 (P-384)", 48, 49, 96, 0xFF, "SHA-384", 48
 );
 #[cfg(feature = "k256")]
 define_ecdsa!(
     /// ECDSA over secp256k1 (SHA-256, RFC 6979 deterministic).
-    EcdsaSecp256k1, k256, ECDSA_SECP256K1, "SEC 2 (secp256k1)", 32, 33, 64
+    EcdsaSecp256k1, k256, ECDSA_SECP256K1, "SEC 2 (secp256k1)", 32, 33, 64, 0xFF, "SHA-256", 32
+);
+#[cfg(feature = "p521")]
+define_ecdsa!(
+    /// ECDSA over NIST P-521 (SHA-512, RFC 6979 deterministic).
+    EcdsaP521, p521, ECDSA_P521, "FIPS 186-5 (P-521)", 66, 67, 132, 0x01, "SHA-512", 64
 );

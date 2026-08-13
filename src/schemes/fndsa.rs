@@ -105,6 +105,15 @@ impl Dsa for FnDsa {
         Ok(sig)
     }
 
+    fn public_key(&self, key: &SecretKey) -> Result<PublicKey> {
+        let bytes = key.bytes_for(self.id)?;
+        let sk = SigningKeyStandard::decode(bytes)
+            .ok_or_else(|| Error::InvalidKey("invalid FN-DSA signing key".into()))?;
+        let mut vrfy_key = vec![0u8; vrfy_key_size(self.logn)];
+        sk.to_verifying_key(&mut vrfy_key);
+        Ok(PublicKey::from_bytes(self.id, vrfy_key))
+    }
+
     fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()> {
         let bytes = key.bytes_for(self.id)?;
         let vk = VerifyingKeyStandard::decode(bytes)

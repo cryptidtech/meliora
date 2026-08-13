@@ -67,6 +67,16 @@ macro_rules! define_hqc {
                 ))
             }
 
+            fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+                let bytes = secret.bytes_for($id)?;
+                let dk = DecapsulationKey::<$params>::try_from(bytes)
+                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                Ok(PublicKey::from_bytes(
+                    $id,
+                    dk.encapsulation_key().as_ref().to_vec(),
+                ))
+            }
+
             fn decapsulate(&self, secret: &SecretKey, ciphertext: &[u8]) -> Result<SharedSecret> {
                 let bytes = secret.bytes_for($id)?;
                 let dk = DecapsulationKey::<$params>::try_from(bytes)

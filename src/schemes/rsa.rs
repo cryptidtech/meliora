@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::Result;
 use crate::alg::{AlgorithmId, DsaInfo, KemInfo};
-use crate::dsa::Dsa;
+use crate::dsa::{Dsa, DsaPrehash, PrehashInfo};
 use crate::error::Error;
 use crate::kem::Kem;
 use crate::key::{KeyPair, PublicKey, SecretKey, SharedSecret};
@@ -76,6 +76,14 @@ fn public_from(key: &PublicKey, id: AlgorithmId) -> Result<RsaPublicKey> {
     RsaPublicKey::from_public_key_der(bytes).map_err(|e| Error::InvalidKey(e.to_string()))
 }
 
+fn derive_public(key: &SecretKey, id: AlgorithmId) -> Result<PublicKey> {
+    let private = private_from(key, id)?;
+    let der = RsaPublicKey::from(&private)
+        .to_public_key_der()
+        .map_err(|e| Error::Backend(e.to_string()))?;
+    Ok(PublicKey::from_bytes(id, der.as_bytes().to_vec()))
+}
+
 macro_rules! define_rsa_oaep {
     ($(#[$doc:meta])* $adapter:ident, $id:expr, $bits:literal, $pk_len:literal, $sk_len:literal) => {
         $(#[$doc])*
@@ -98,6 +106,10 @@ macro_rules! define_rsa_oaep {
 
             fn generate(&self, rng: &mut dyn CryptoRng) -> Result<KeyPair> {
                 generate_keypair($id, $bits, rng)
+            }
+
+            fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+                derive_public(secret, $id)
             }
 
             fn encapsulate(
@@ -150,6 +162,10 @@ macro_rules! define_rsa_pss {
                 generate_keypair($id, $bits, rng)
             }
 
+            fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+                derive_public(secret, $id)
+            }
+
             fn sign(
                 &self,
                 key: &SecretKey,
@@ -170,6 +186,60 @@ macro_rules! define_rsa_pss {
                 let sig = rsa::pss::Signature::try_from(signature)
                     .map_err(|e| Error::InvalidKey(e.to_string()))?;
                 vk.verify(message, &sig).map_err(|_| Error::VerificationFailed)
+            }
+        }
+
+        impl DsaPrehash for $adapter {
+            fn prehash_info(&self) -> PrehashInfo {
+                PrehashInfo {
+                    digest: "SHA-256".into(),
+                    digest_len: 32,
+                }
+            }
+
+            fn sign_prehash(
+                &self,
+                key: &SecretKey,
+                digest: &[u8],
+                mut rng: &mut dyn CryptoRng,
+            ) -> Result<Vec<u8>> {
+                use rsa::signature::SignatureEncoding;
+                use rsa::signature::hazmat::RandomizedPrehashSigner;
+                if digest.len() != 32 {
+                    return Err(Error::InvalidLength {
+                        field: "message digest",
+                        expected: 32,
+                        actual: digest.len(),
+                    });
+                }
+                let private = private_from(key, $id)?;
+                let sk = rsa::pss::SigningKey::<Sha256>::new(private);
+                let sig = sk
+                    .sign_prehash_with_rng(&mut rng, digest)
+                    .map_err(|e| Error::Backend(e.to_string()))?;
+                Ok(sig.to_bytes().to_vec())
+            }
+
+            fn verify_prehash(
+                &self,
+                key: &PublicKey,
+                digest: &[u8],
+                signature: &[u8],
+            ) -> Result<()> {
+                use rsa::signature::hazmat::PrehashVerifier;
+                if digest.len() != 32 {
+                    return Err(Error::InvalidLength {
+                        field: "message digest",
+                        expected: 32,
+                        actual: digest.len(),
+                    });
+                }
+                let public = public_from(key, $id)?;
+                let vk = rsa::pss::VerifyingKey::<Sha256>::new(public);
+                let sig = rsa::pss::Signature::try_from(signature)
+                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                vk.verify_prehash(digest, &sig)
+                    .map_err(|_| Error::VerificationFailed)
             }
         }
     };

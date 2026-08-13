@@ -54,6 +54,40 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// KEM algorithms this provider offers that satisfy `policy`.
+    fn kem_algorithms_permitted(&self, policy: &crate::Policy) -> Vec<AlgorithmId> {
+        self.kem_algorithms()
+            .into_iter()
+            .filter(|id| self.kem(*id).is_some_and(|k| policy.permits_kem(&k.info())))
+            .collect()
+    }
+
+    /// Signature algorithms this provider offers that satisfy `policy`.
+    fn dsa_algorithms_permitted(&self, policy: &crate::Policy) -> Vec<AlgorithmId> {
+        self.dsa_algorithms()
+            .into_iter()
+            .filter(|id| self.dsa(*id).is_some_and(|d| policy.permits_dsa(&d.info())))
+            .collect()
+    }
+
+    /// Construct the pre-hash signing mode of `id`, if the scheme has one.
+    fn dsa_prehash(&self, id: AlgorithmId) -> Option<Arc<dyn crate::DsaPrehash>> {
+        let _ = id;
+        None
+    }
+
+    /// NIKE (classical Diffie-Hellman) algorithms this provider can
+    /// construct (empty by default).
+    fn nike_algorithms(&self) -> Vec<AlgorithmId> {
+        Vec::new()
+    }
+
+    /// Construct the NIKE identified by `id`, if supported.
+    fn nike(&self, id: AlgorithmId) -> Option<Arc<dyn crate::nike::Nike>> {
+        let _ = id;
+        None
+    }
+
     /// DKG constructions this provider can run.
     fn dkg_algorithms(&self) -> Vec<AlgorithmId> {
         Vec::new()
@@ -130,6 +164,8 @@ impl Provider for SoftwareProvider {
         ids.extend([crate::schemes::p384kem::DHKEM_P384_HKDF_SHA384]);
         #[cfg(feature = "hybrid")]
         ids.extend([crate::schemes::hybrid::HYBRID_X25519_ML_KEM_768]);
+        #[cfg(feature = "hybrid")]
+        ids.extend([crate::schemes::xwing::X_WING]);
         #[cfg(all(feature = "hybrid", feature = "p256"))]
         ids.extend([crate::schemes::hybrid::HYBRID_P256_ML_KEM_768]);
         #[cfg(all(feature = "hybrid", feature = "p384"))]
@@ -146,7 +182,7 @@ impl Provider for SoftwareProvider {
         ids.extend(crate::schemes::mayo::ALGORITHMS);
         #[cfg(feature = "ml-dsa")]
         ids.extend(crate::schemes::mldsa::ALGORITHMS);
-        #[cfg(any(feature = "p256", feature = "p384", feature = "k256"))]
+        #[cfg(any(feature = "p256", feature = "p384", feature = "k256", feature = "p521"))]
         ids.extend(crate::schemes::ecdsa::algorithms());
         #[cfg(feature = "slh-dsa")]
         ids.extend(crate::schemes::slhdsa::ALGORITHMS);
@@ -199,6 +235,10 @@ impl Provider for SoftwareProvider {
             return Some(Arc::new(crate::schemes::p384kem::DhKemP384));
         }
         #[cfg(feature = "hybrid")]
+        if id == crate::schemes::xwing::X_WING {
+            return Some(Arc::new(crate::schemes::xwing::XWing));
+        }
+        #[cfg(feature = "hybrid")]
         if id == crate::schemes::hybrid::HYBRID_X25519_ML_KEM_768 {
             return Some(Arc::new(
                 crate::schemes::hybrid::HybridKem::x25519_ml_kem_768(),
@@ -233,7 +273,7 @@ impl Provider for SoftwareProvider {
         if let Some(dsa) = crate::schemes::mldsa::by_id(id) {
             return Some(dsa);
         }
-        #[cfg(any(feature = "p256", feature = "p384", feature = "k256"))]
+        #[cfg(any(feature = "p256", feature = "p384", feature = "k256", feature = "p521"))]
         if let Some(dsa) = crate::schemes::ecdsa::by_id(id) {
             return Some(dsa);
         }
@@ -265,7 +305,7 @@ impl Provider for SoftwareProvider {
         #[allow(unused_mut)]
         let mut ids = Vec::new();
         #[cfg(feature = "lamport")]
-        ids.extend([crate::schemes::lamport::LAMPORT_SHA256]);
+        ids.extend(crate::schemes::lamport::ALGORITHMS);
         #[cfg(feature = "xmss")]
         ids.extend(crate::schemes::xmss::ALGORITHMS);
         ids
@@ -273,12 +313,85 @@ impl Provider for SoftwareProvider {
 
     fn stateful_dsa(&self, id: AlgorithmId) -> Option<Arc<dyn crate::StatefulDsa>> {
         #[cfg(feature = "lamport")]
-        if id == crate::schemes::lamport::LAMPORT_SHA256 {
-            return Some(Arc::new(crate::schemes::lamport::LamportSha256));
+        if let Some(dsa) = crate::schemes::lamport::by_id(id) {
+            return Some(dsa);
         }
         #[cfg(feature = "xmss")]
         if let Some(dsa) = crate::schemes::xmss::by_id(id) {
             return Some(dsa);
+        }
+        let _ = id;
+        None
+    }
+
+    fn dsa_prehash(&self, id: AlgorithmId) -> Option<Arc<dyn crate::DsaPrehash>> {
+        #[cfg(feature = "ed25519")]
+        if id == crate::schemes::ed25519::ED25519 {
+            return Some(Arc::new(crate::schemes::ed25519::Ed25519));
+        }
+        #[cfg(feature = "ed448")]
+        if id == crate::schemes::ed448::ED448 {
+            return Some(Arc::new(crate::schemes::ed448::Ed448::default()));
+        }
+        #[cfg(any(feature = "p256", feature = "p384", feature = "k256", feature = "p521"))]
+        {
+            #[cfg(feature = "p256")]
+            if id == crate::schemes::ecdsa::ECDSA_P256 {
+                return Some(Arc::new(crate::schemes::ecdsa::EcdsaP256));
+            }
+            #[cfg(feature = "p384")]
+            if id == crate::schemes::ecdsa::ECDSA_P384 {
+                return Some(Arc::new(crate::schemes::ecdsa::EcdsaP384));
+            }
+            #[cfg(feature = "k256")]
+            if id == crate::schemes::ecdsa::ECDSA_SECP256K1 {
+                return Some(Arc::new(crate::schemes::ecdsa::EcdsaSecp256k1));
+            }
+            #[cfg(feature = "p521")]
+            if id == crate::schemes::ecdsa::ECDSA_P521 {
+                return Some(Arc::new(crate::schemes::ecdsa::EcdsaP521));
+            }
+        }
+        #[cfg(feature = "rsa")]
+        if let Some(_dsa) = crate::schemes::rsa::dsa_by_id(id) {
+            if id == crate::schemes::rsa::RSA_2048_PSS {
+                return Some(Arc::new(crate::schemes::rsa::RsaPss2048));
+            }
+            if id == crate::schemes::rsa::RSA_3072_PSS {
+                return Some(Arc::new(crate::schemes::rsa::RsaPss3072));
+            }
+            if id == crate::schemes::rsa::RSA_4096_PSS {
+                return Some(Arc::new(crate::schemes::rsa::RsaPss4096));
+            }
+        }
+        let _ = id;
+        None
+    }
+
+    fn nike_algorithms(&self) -> Vec<AlgorithmId> {
+        #[allow(unused_mut)]
+        let mut ids = Vec::new();
+        #[cfg(feature = "x25519")]
+        ids.extend([crate::schemes::x25519::X25519]);
+        #[cfg(feature = "x448")]
+        ids.extend([crate::schemes::x448::X448]);
+        #[cfg(any(feature = "p256", feature = "p384", feature = "p521", feature = "k256"))]
+        ids.extend(crate::schemes::ecdh::algorithms());
+        ids
+    }
+
+    fn nike(&self, id: AlgorithmId) -> Option<Arc<dyn crate::nike::Nike>> {
+        #[cfg(feature = "x25519")]
+        if let Some(n) = crate::schemes::x25519::nike_by_id(id) {
+            return Some(n);
+        }
+        #[cfg(feature = "x448")]
+        if let Some(n) = crate::schemes::x448::nike_by_id(id) {
+            return Some(n);
+        }
+        #[cfg(any(feature = "p256", feature = "p384", feature = "p521", feature = "k256"))]
+        if let Some(n) = crate::schemes::ecdh::by_id(id) {
+            return Some(n);
         }
         let _ = id;
         None
@@ -323,8 +436,8 @@ impl Provider for SoftwareProvider {
         id: AlgorithmId,
     ) -> Option<Arc<dyn crate::threshold::OneShotThresholdDsa>> {
         #[cfg(feature = "lamport")]
-        if id == crate::schemes::lamport::LAMPORT_SHA256 {
-            return Some(Arc::new(crate::schemes::lamport::LamportThresholdSha256));
+        if let Some(t) = crate::schemes::lamport::threshold_by_id(id) {
+            return Some(t);
         }
         let _ = id;
         None
