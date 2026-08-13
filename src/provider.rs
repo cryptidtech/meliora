@@ -70,6 +70,41 @@ pub trait Provider: Send + Sync {
             .collect()
     }
 
+    /// Construct a KEM only when it is supported and satisfies `policy`.
+    ///
+    /// Unlike [`Provider::kem`], this is the policy-enforcing resolution path
+    /// applications should use for configured or peer-selected algorithms.
+    fn kem_permitted(
+        &self,
+        id: AlgorithmId,
+        policy: &crate::Policy,
+    ) -> crate::Result<Arc<dyn Kem>> {
+        let kem = self.kem(id).ok_or(crate::Error::UnsupportedAlgorithm(id))?;
+        if policy.permits_kem(&kem.info()) {
+            Ok(kem)
+        } else {
+            Err(crate::Error::PolicyRejected(id))
+        }
+    }
+
+    /// Construct a signature scheme only when it is supported and satisfies
+    /// `policy`.
+    ///
+    /// Unlike [`Provider::dsa`], this is the policy-enforcing resolution path
+    /// applications should use for configured or peer-selected algorithms.
+    fn dsa_permitted(
+        &self,
+        id: AlgorithmId,
+        policy: &crate::Policy,
+    ) -> crate::Result<Arc<dyn Dsa>> {
+        let dsa = self.dsa(id).ok_or(crate::Error::UnsupportedAlgorithm(id))?;
+        if policy.permits_dsa(&dsa.info()) {
+            Ok(dsa)
+        } else {
+            Err(crate::Error::PolicyRejected(id))
+        }
+    }
+
     /// Construct the pre-hash signing mode of `id`, if the scheme has one.
     fn dsa_prehash(&self, id: AlgorithmId) -> Option<Arc<dyn crate::DsaPrehash>> {
         let _ = id;
@@ -154,7 +189,7 @@ impl Provider for SoftwareProvider {
         ids.extend(crate::schemes::sntrup::ALGORITHMS);
         #[cfg(feature = "hqc-kem")]
         ids.extend(crate::schemes::hqc::ALGORITHMS);
-        #[cfg(feature = "rsa")]
+        #[cfg(feature = "rsa-kem-hazmat")]
         ids.extend(crate::schemes::rsa::KEM_ALGORITHMS);
         #[cfg(feature = "mceliece-kem")]
         ids.extend(crate::schemes::mceliece::algorithms());
@@ -218,7 +253,7 @@ impl Provider for SoftwareProvider {
         if let Some(kem) = crate::schemes::hqc::by_id(id) {
             return Some(kem);
         }
-        #[cfg(feature = "rsa")]
+        #[cfg(feature = "rsa-kem-hazmat")]
         if let Some(kem) = crate::schemes::rsa::kem_by_id(id) {
             return Some(kem);
         }

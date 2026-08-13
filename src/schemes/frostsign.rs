@@ -6,7 +6,8 @@
 //! by trusted-dealer [`ThresholdDsa::deal`]) — the two engines interoperate
 //! on the same [`crate::threshold::KeyShare`] format. Wire types are the ZF
 //! serializations: commitments are `SigningCommitments`, partial payloads
-//! are `SignatureShare || VerifyingShare`, combined output is the standard
+//! are `SignatureShare`, and the authenticated public package carries each
+//! participant's `VerifyingShare`. Combined output is the standard
 //! FROST Schnorr signature verifiable with [`ThresholdDsa::verify`].
 
 use std::collections::BTreeMap;
@@ -20,7 +21,10 @@ use crate::alg::{AlgorithmId, DsaInfo};
 use crate::error::Error;
 use crate::key::{PublicKey, SecretKey};
 use crate::rng06::RngBridge;
-use crate::threshold::{KeyShare, PartialSignature, SigningCommitment, ThresholdDsa};
+use crate::threshold::{
+    KeyShare, PartialSignature, SigningCommitment, ThresholdDsa, ThresholdPublicKeyPackage,
+    VerifyingShare,
+};
 
 /// Identifier for FROST(P-256, SHA-256) threshold signatures.
 pub const FROST_P256: AlgorithmId = AlgorithmId::new("FROST-P256-SHA256");
@@ -75,9 +79,40 @@ macro_rules! define_frost_sign {
                 for (participant, payload) in commitments {
                     let c = $fr::round1::SigningCommitments::deserialize(payload)
                         .map_err(|e| Error::Backend(e.to_string()))?;
-                    map.insert(Self::identifier(*participant)?, c);
+                    if map.insert(Self::identifier(*participant)?, c).is_some() {
+                        return Err(Error::InvalidKey(
+                            "duplicate participant commitment".into(),
+                        ));
+                    }
                 }
                 Ok($fr::SigningPackage::new(map, message))
+            }
+
+            fn public_package(
+                package: &ThresholdPublicKeyPackage,
+            ) -> Result<$fr::keys::PublicKeyPackage> {
+                let verifying_key = $fr::VerifyingKey::deserialize(
+                    package.group_key().bytes_for($id)?,
+                )
+                .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                let mut verifying_shares = BTreeMap::new();
+                for share in package.verifying_shares() {
+                    let verifying = $fr::keys::VerifyingShare::deserialize(&share.share)
+                        .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                    if verifying_shares
+                        .insert(Self::identifier(share.participant)?, verifying)
+                        .is_some()
+                    {
+                        return Err(Error::InvalidKey(
+                            "duplicate participant verifying share".into(),
+                        ));
+                    }
+                }
+                Ok($fr::keys::PublicKeyPackage::new(
+                    verifying_shares,
+                    verifying_key,
+                    Some(package.threshold()),
+                ))
             }
         }
 
@@ -101,7 +136,7 @@ macro_rules! define_frost_sign {
                 threshold: u16,
                 shares: u16,
                 rng: &mut dyn CryptoRng,
-            ) -> Result<(PublicKey, Vec<KeyShare>)> {
+            ) -> Result<(ThresholdPublicKeyPackage, Vec<KeyShare>)> {
                 let mut bridge = RngBridge(rng);
                 let (secret_shares, pubkey_package) = $fr::keys::generate_with_dealer(
                     shares,
@@ -117,6 +152,23 @@ macro_rules! define_frost_sign {
                         .serialize()
                         .map_err(|e| Error::Backend(e.to_string()))?,
                 );
+                let verifying_shares = pubkey_package
+                    .verifying_shares()
+                    .values()
+                    .enumerate()
+                    .map(|(index, share)| {
+                        Ok(VerifyingShare {
+                            participant: u16::try_from(index + 1).map_err(|_| {
+                                Error::InvalidKey("too many FROST participants".into())
+                            })?,
+                            share: share
+                                .serialize()
+                                .map_err(|e| Error::Backend(e.to_string()))?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let public_package =
+                    ThresholdPublicKeyPackage::new(group, threshold, verifying_shares)?;
                 let mut out = Vec::with_capacity(secret_shares.len());
                 for (participant, (_, secret_share)) in (1u16..).zip(secret_shares.iter()) {
                     let raw = Zeroizing::new(secret_share.signing_share().serialize());
@@ -125,7 +177,17 @@ macro_rules! define_frost_sign {
                         share: SecretKey::from_bytes($id, raw.to_vec()),
                     });
                 }
-                Ok((group, out))
+                Ok((public_package, out))
+            }
+
+            fn verifying_share(&self, share: &KeyShare) -> Result<VerifyingShare> {
+                let (_, verifying) = Self::share_parts(share)?;
+                Ok(VerifyingShare {
+                    participant: share.participant,
+                    share: verifying
+                        .serialize()
+                        .map_err(|e| Error::Backend(e.to_string()))?,
+                })
             }
 
             fn commit(
@@ -153,70 +215,91 @@ macro_rules! define_frost_sign {
             fn partial_sign(
                 &self,
                 share: &KeyShare,
-                group_key: &PublicKey,
+                public_package: &ThresholdPublicKeyPackage,
                 nonce: SecretKey,
                 commitments: &[(u16, Vec<u8>)],
                 message: &[u8],
             ) -> Result<PartialSignature> {
-                let (signing, verifying) = Self::share_parts(share)?;
+                let (signing, derived_verifying) = Self::share_parts(share)?;
                 let nonce_bytes = nonce.bytes_for($id)?;
                 let nonces = $fr::round1::SigningNonces::deserialize(nonce_bytes)
                     .map_err(|e| Error::Backend(e.to_string()))?;
+                let package_public = Self::public_package(public_package)?;
+                if commitments.len() < usize::from(public_package.threshold()) {
+                    return Err(Error::InvalidKey("too few signing commitments".into()));
+                }
+                for (participant, _) in commitments {
+                    if !package_public
+                        .verifying_shares()
+                        .contains_key(&Self::identifier(*participant)?)
+                    {
+                        return Err(Error::InvalidKey(
+                            "commitment participant missing from public package".into(),
+                        ));
+                    }
+                }
                 let package = Self::signing_package(commitments, message)?;
-                let verifying_key = $fr::VerifyingKey::deserialize(group_key.bytes_for($id)?)
-                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
+                let ident = Self::identifier(share.participant)?;
+                if !package.signing_commitments().contains_key(&ident) {
+                    return Err(Error::InvalidKey(
+                        "signer's commitment is missing from signing package".into(),
+                    ));
+                }
+                let verifying = package_public
+                    .verifying_shares()
+                    .get(&ident)
+                    .ok_or_else(|| Error::InvalidKey("participant missing from public package".into()))?
+                    .clone();
+                if verifying != derived_verifying {
+                    return Err(Error::InvalidKey(
+                        "secret share does not match authenticated verifying share".into(),
+                    ));
+                }
                 let key_package = $fr::keys::KeyPackage::new(
-                    Self::identifier(share.participant)?,
+                    ident,
                     signing,
-                    verifying.clone(),
-                    verifying_key,
-                    commitments.len() as u16,
+                    verifying,
+                    *package_public.verifying_key(),
+                    public_package.threshold(),
                 );
                 let sig_share = $fr::round2::sign(&package, &nonces, &key_package)
                     .map_err(|e| Error::Backend(e.to_string()))?;
-                let mut payload = sig_share.serialize();
-                payload.extend_from_slice(
-                    &verifying
-                        .serialize()
-                        .map_err(|e| Error::Backend(e.to_string()))?,
-                );
                 Ok(PartialSignature {
                     participant: share.participant,
-                    share: payload,
+                    share: sig_share.serialize(),
                 })
             }
 
             fn combine(
                 &self,
-                group_key: &PublicKey,
+                public_package: &ThresholdPublicKeyPackage,
                 commitments: &[(u16, Vec<u8>)],
                 partials: &[PartialSignature],
                 message: &[u8],
             ) -> Result<Vec<u8>> {
                 let package = Self::signing_package(commitments, message)?;
-                let verifying_key = $fr::VerifyingKey::deserialize(group_key.bytes_for($id)?)
-                    .map_err(|e| Error::InvalidKey(e.to_string()))?;
-                let mut sig_shares = BTreeMap::new();
-                let mut verifying_shares = BTreeMap::new();
-                for partial in partials {
-                    let (sig_bytes, vs_bytes) = partial.share.split_at(32);
-                    let ident = Self::identifier(partial.participant)?;
-                    sig_shares.insert(
-                        ident,
-                        $fr::round2::SignatureShare::deserialize(sig_bytes)
-                            .map_err(|e| Error::Backend(e.to_string()))?,
-                    );
-                    verifying_shares.insert(
-                        ident,
-                        $fr::keys::VerifyingShare::deserialize(vs_bytes)
-                            .map_err(|e| Error::Backend(e.to_string()))?,
-                    );
+                if partials.len() < usize::from(public_package.threshold()) {
+                    return Err(Error::InvalidKey("too few partial signatures".into()));
                 }
-                let pubkey_package = $fr::keys::PublicKeyPackage::new(
-                    verifying_shares,
-                    verifying_key,
-                    Some(partials.len() as u16),
-                );
+                let pubkey_package = Self::public_package(public_package)?;
+                let mut sig_shares = BTreeMap::new();
+                for partial in partials {
+                    if partial.share.len() != 32 {
+                        return Err(Error::InvalidLength {
+                            field: "FROST partial signature",
+                            expected: 32,
+                            actual: partial.share.len(),
+                        });
+                    }
+                    let ident = Self::identifier(partial.participant)?;
+                    let signature = $fr::round2::SignatureShare::deserialize(&partial.share)
+                        .map_err(|e| Error::Backend(e.to_string()))?;
+                    if sig_shares.insert(ident, signature).is_some() {
+                        return Err(Error::InvalidKey(
+                            "duplicate participant partial signature".into(),
+                        ));
+                    }
+                }
                 let signature = $fr::aggregate(&package, &sig_shares, &pubkey_package)
                     .map_err(|e| Error::Backend(e.to_string()))?;
                 signature

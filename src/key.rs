@@ -46,21 +46,46 @@ impl core::fmt::Debug for SharedSecret {
 }
 
 /// How secret key material is held.
-#[derive(Debug)]
 pub enum KeyMaterial {
     /// Raw key bytes, zeroized on drop. Used by software schemes.
     Bytes(Zeroizing<Vec<u8>>),
     /// A provider-scoped opaque reference (HSM slot, plugin key id, KMS ARN).
     /// The bytes never enter this process; only the owning provider can use
     /// the key.
-    Opaque(String),
+    Opaque {
+        /// Stable identity of the provider which owns the key.
+        provider: String,
+        /// Provider-local reference (slot, key id, ARN, and so on).
+        reference: String,
+    },
+}
+
+impl core::fmt::Debug for KeyMaterial {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bytes(bytes) => write!(f, "Bytes([REDACTED; {} bytes])", bytes.len()),
+            Self::Opaque { provider, .. } => f
+                .debug_struct("Opaque")
+                .field("provider", provider)
+                .field("reference", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 /// A secret (decapsulation or signing) key bound to its algorithm.
-#[derive(Debug)]
 pub struct SecretKey {
     alg: AlgorithmId,
     material: KeyMaterial,
+}
+
+impl core::fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SecretKey")
+            .field("alg", &self.alg)
+            .field("material", &self.material)
+            .finish()
+    }
 }
 
 impl SecretKey {
@@ -75,10 +100,46 @@ impl SecretKey {
 
     /// Create a secret key referring to provider-held material.
     #[must_use]
-    pub fn opaque(alg: AlgorithmId, reference: impl Into<String>) -> Self {
+    pub fn opaque(
+        alg: AlgorithmId,
+        provider: impl Into<String>,
+        reference: impl Into<String>,
+    ) -> Self {
         Self {
             alg,
-            material: KeyMaterial::Opaque(reference.into()),
+            material: KeyMaterial::Opaque {
+                provider: provider.into(),
+                reference: reference.into(),
+            },
+        }
+    }
+
+    /// Borrow a provider-held key reference, checking both the algorithm and
+    /// owning provider.
+    ///
+    /// # Errors
+    /// [`Error::AlgorithmMismatch`] if the key belongs to another algorithm;
+    /// [`Error::ProviderMismatch`] if another provider owns the handle;
+    /// [`Error::OpaqueKey`] if the key contains raw bytes instead.
+    pub fn opaque_reference_for(&self, operation: AlgorithmId, provider: &str) -> Result<&str> {
+        if self.alg != operation {
+            return Err(Error::AlgorithmMismatch {
+                key: self.alg,
+                operation,
+            });
+        }
+        match &self.material {
+            KeyMaterial::Opaque {
+                provider: owner,
+                reference,
+            } if owner == provider => Ok(reference),
+            KeyMaterial::Opaque {
+                provider: owner, ..
+            } => Err(Error::ProviderMismatch {
+                expected: owner.clone(),
+                actual: provider.to_owned(),
+            }),
+            KeyMaterial::Bytes(_) => Err(Error::OpaqueKey),
         }
     }
 
@@ -108,7 +169,7 @@ impl SecretKey {
         }
         match &self.material {
             KeyMaterial::Bytes(b) => Ok(b),
-            KeyMaterial::Opaque(_) => Err(Error::OpaqueKey),
+            KeyMaterial::Opaque { .. } => Err(Error::OpaqueKey),
         }
     }
 }
@@ -164,4 +225,39 @@ pub struct KeyPair {
     pub public: PublicKey,
     /// The secret half.
     pub secret: SecretKey,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_ALG: AlgorithmId = AlgorithmId::new("test-algorithm");
+
+    #[test]
+    fn debug_redacts_secret_bytes_and_opaque_references() {
+        let raw = SecretKey::from_bytes(TEST_ALG, vec![0xde, 0xad, 0xbe, 0xef]);
+        let raw_debug = format!("{raw:?}");
+        assert!(raw_debug.contains("REDACTED"));
+        assert!(!raw_debug.contains("222"));
+        assert!(!raw_debug.contains("173"));
+
+        let opaque = SecretKey::opaque(TEST_ALG, "test-provider", "super-secret-slot");
+        let opaque_debug = format!("{opaque:?}");
+        assert!(opaque_debug.contains("test-provider"));
+        assert!(opaque_debug.contains("REDACTED"));
+        assert!(!opaque_debug.contains("super-secret-slot"));
+    }
+
+    #[test]
+    fn opaque_references_are_provider_scoped() {
+        let key = SecretKey::opaque(TEST_ALG, "provider-a", "slot-7");
+        assert_eq!(
+            key.opaque_reference_for(TEST_ALG, "provider-a").unwrap(),
+            "slot-7"
+        );
+        assert!(matches!(
+            key.opaque_reference_for(TEST_ALG, "provider-b"),
+            Err(Error::ProviderMismatch { .. })
+        ));
+    }
 }

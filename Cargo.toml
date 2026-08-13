@@ -79,6 +79,10 @@ hqc-kem = ["dep:hqc-kem"]
 ed448 = ["dep:ed448-goldilocks-plus"]
 x448 = ["dep:ed448-goldilocks-plus"]
 rsa = ["dep:rsa", "dep:sha2"]
+# RSAES-OAEP decapsulation is kept behind an explicit hazardous opt-in because
+# the available RustCrypto RSA backend is affected by RUSTSEC-2023-0071. This
+# feature must not be enabled for remotely observable decryption services.
+rsa-kem-hazmat = ["rsa"]
 full = [
     "ed25519",
     "x25519",

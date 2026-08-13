@@ -561,9 +561,13 @@ mod slhdsa {
 #[cfg(feature = "rsa")]
 mod rsa {
     use super::*;
+    #[cfg(feature = "rsa-kem-hazmat")]
     use meliora::Error;
-    use meliora::schemes::rsa::{RSA_2048_OAEP, RSA_2048_PSS, dsa_by_id, kem_by_id};
+    #[cfg(feature = "rsa-kem-hazmat")]
+    use meliora::schemes::rsa::{RSA_2048_OAEP, kem_by_id};
+    use meliora::schemes::rsa::{RSA_2048_PSS, RSA_4096_PSS, dsa_by_id};
 
+    #[cfg(feature = "rsa-kem-hazmat")]
     #[test]
     fn oaep_encap_decap_roundtrip_2048() {
         let kem = kem_by_id(RSA_2048_OAEP).unwrap();
@@ -577,6 +581,7 @@ mod rsa {
         assert_eq!(kem.public_key(&kp.secret).unwrap(), kp.public);
     }
 
+    #[cfg(feature = "rsa-kem-hazmat")]
     #[test]
     fn oaep_explicit_rejection_on_tampered_ciphertext() {
         let kem = kem_by_id(RSA_2048_OAEP).unwrap();
@@ -608,6 +613,25 @@ mod rsa {
         let mut bad = s1.clone();
         bad[0] ^= 0x01;
         assert!(dsa.verify(&kp.public, msg, &bad).is_err());
+    }
+
+    #[test]
+    fn imported_key_must_match_algorithm_modulus_size() {
+        let rsa_2048 = dsa_by_id(RSA_2048_PSS).unwrap();
+        let rsa_4096 = dsa_by_id(RSA_4096_PSS).unwrap();
+        let kp = rsa_2048.generate(&mut rng()).unwrap();
+        let mislabeled_public =
+            meliora::PublicKey::from_bytes(RSA_4096_PSS, kp.public.as_bytes().to_vec());
+        assert!(matches!(
+            rsa_4096.verify(&mislabeled_public, b"message", &[0u8; 512]),
+            Err(meliora::Error::InvalidKey(_))
+        ));
+        let secret_bytes = kp.secret.bytes_for(RSA_2048_PSS).unwrap().to_vec();
+        let mislabeled_secret = meliora::SecretKey::from_bytes(RSA_4096_PSS, secret_bytes);
+        assert!(matches!(
+            rsa_4096.public_key(&mislabeled_secret),
+            Err(meliora::Error::InvalidKey(_))
+        ));
     }
 }
 
@@ -1000,7 +1024,6 @@ mod frostdkg {
         let group = meliora::PublicKey::from_bytes(sign_id, group_pk_bytes);
         let shares: Vec<KeyShare> = outputs
             .iter()
-            .take(2)
             .map(|(_, ks)| KeyShare {
                 participant: ks.participant,
                 share: SecretKey::from_bytes(
@@ -1011,12 +1034,19 @@ mod frostdkg {
             .collect();
 
         let t = frostsign::by_id(sign_id).unwrap();
+        let verifying_shares = shares
+            .iter()
+            .map(|share| t.verifying_share(share).unwrap())
+            .collect();
+        let public_package =
+            meliora::threshold::ThresholdPublicKeyPackage::new(group, 2, verifying_shares).unwrap();
         let msg = b"meliora threshold signature";
+        let signers = &shares[..2];
 
         // Round 1: both signers commit.
         let mut coms = Vec::new();
         let mut nonces = Vec::new();
-        for ks in &shares {
+        for ks in signers {
             let c = t.commit(ks, &mut rng()).unwrap();
             coms.push((c.participant, c.commitment.clone()));
             nonces.push((c.participant, c.nonce));
@@ -1024,21 +1054,27 @@ mod frostdkg {
 
         // Round 2: partial signatures.
         let mut partials = Vec::new();
-        for (ks, (_, nonce)) in shares.iter().zip(nonces) {
-            partials.push(t.partial_sign(ks, &group, nonce, &coms, msg).unwrap());
+        for (ks, (_, nonce)) in signers.iter().zip(nonces) {
+            partials.push(
+                t.partial_sign(ks, &public_package, nonce, &coms, msg)
+                    .unwrap(),
+            );
         }
 
         // Combine and verify — and reject a tampered message.
-        let sig = t.combine(&group, &coms, &partials, msg).unwrap();
-        t.verify(&group, msg, &sig).unwrap();
-        assert!(t.verify(&group, b"other message", &sig).is_err());
+        let sig = t.combine(&public_package, &coms, &partials, msg).unwrap();
+        t.verify(public_package.group_key(), msg, &sig).unwrap();
+        assert!(
+            t.verify(public_package.group_key(), b"other message", &sig)
+                .is_err()
+        );
     }
 
     #[test]
     fn dealer_path_signs_too() {
         use meliora::schemes::frostsign::{FROST_SECP256K1, by_id as sign_by_id};
         let t = sign_by_id(FROST_SECP256K1).unwrap();
-        let (group, shares) = t.deal(2, 3, &mut rng()).unwrap();
+        let (public_package, shares) = t.deal(2, 3, &mut rng()).unwrap();
         assert_eq!(shares.len(), 3);
         let msg = b"meliora dealer threshold";
         let signers = &shares[..2];
@@ -1051,10 +1087,39 @@ mod frostdkg {
         }
         let mut partials = Vec::new();
         for (ks, nonce) in signers.iter().zip(nonces) {
-            partials.push(t.partial_sign(ks, &group, nonce, &coms, msg).unwrap());
+            partials.push(
+                t.partial_sign(ks, &public_package, nonce, &coms, msg)
+                    .unwrap(),
+            );
         }
-        let sig = t.combine(&group, &coms, &partials, msg).unwrap();
-        t.verify(&group, msg, &sig).unwrap();
+        let sig = t.combine(&public_package, &coms, &partials, msg).unwrap();
+        t.verify(public_package.group_key(), msg, &sig).unwrap();
+    }
+
+    #[test]
+    fn malformed_or_insufficient_partials_are_rejected_without_panicking() {
+        use meliora::schemes::frostsign::{FROST_P256, by_id as sign_by_id};
+        use meliora::threshold::PartialSignature;
+
+        let t = sign_by_id(FROST_P256).unwrap();
+        let (public_package, shares) = t.deal(2, 3, &mut rng()).unwrap();
+        let msg = b"malformed FROST partial";
+        let c = t.commit(&shares[0], &mut rng()).unwrap();
+        let commitments = vec![(c.participant, c.commitment)];
+        let malformed = [
+            PartialSignature {
+                participant: shares[0].participant,
+                share: vec![0u8; 31],
+            },
+            PartialSignature {
+                participant: shares[1].participant,
+                share: vec![0u8; 32],
+            },
+        ];
+        assert!(
+            t.combine(&public_package, &commitments, &malformed, msg)
+                .is_err()
+        );
     }
 }
 
@@ -1458,6 +1523,11 @@ mod policy {
         assert!(!permitted.contains(&ML_DSA_44));
         assert!(permitted.contains(&ML_DSA_65));
         assert!(permitted.contains(&ML_DSA_87));
+        assert!(matches!(
+            p.dsa_permitted(ML_DSA_44, &policy),
+            Err(meliora::Error::PolicyRejected(id)) if id == ML_DSA_44
+        ));
+        assert!(p.dsa_permitted(ML_DSA_65, &policy).is_ok());
         // Permissive default keeps 44.
         assert!(
             p.dsa_algorithms_permitted(&Policy::new())
@@ -1491,6 +1561,11 @@ mod policy {
         let permitted = p.kem_algorithms_permitted(&strict);
         assert!(!permitted.contains(&DHKEM_X25519_HKDF_SHA256));
         assert!(permitted.contains(&ML_KEM_768));
+        assert!(matches!(
+            p.kem_permitted(DHKEM_X25519_HKDF_SHA256, &strict),
+            Err(meliora::Error::PolicyRejected(id)) if id == DHKEM_X25519_HKDF_SHA256
+        ));
+        assert!(p.kem_permitted(ML_KEM_768, &strict).is_ok());
 
         let hybrid_friendly = Policy::new().with_min_nist_level(1).permitting_classical();
         let permitted = p.kem_algorithms_permitted(&hybrid_friendly);

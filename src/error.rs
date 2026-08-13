@@ -40,6 +40,19 @@ pub enum Error {
     #[error("secret key is an opaque handle and cannot be used by a software scheme")]
     OpaqueKey,
 
+    /// An opaque key handle was presented to a provider other than its owner.
+    #[error("opaque key belongs to provider `{expected}`, not `{actual}`")]
+    ProviderMismatch {
+        /// Provider identity recorded on the key.
+        expected: String,
+        /// Provider attempting to use the key.
+        actual: String,
+    },
+
+    /// An algorithm was rejected by the active security policy.
+    #[error("algorithm `{0}` is rejected by the active policy")]
+    PolicyRejected(AlgorithmId),
+
     /// Signature verification failed.
     #[error("signature verification failed")]
     VerificationFailed,

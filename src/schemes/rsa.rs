@@ -7,6 +7,9 @@
 //!   explicit-rejection: a malformed ciphertext returns
 //!   [`crate::Error::DecapsulationFailed`]. Implementations must take care to
 //!   handle that failure without leaking timing to remote peers.
+//!   This surface is available only through the `rsa-kem-hazmat` feature and
+//!   MUST NOT be used where an attacker can observe operation timing; the
+//!   backend remains affected by RUSTSEC-2023-0071.
 //! - **DSA:** RSA-PSS with SHA-256, randomized salt (the RNG parameter is
 //!   genuinely consumed). PSS is strongly unforgeable (`suf_cma: true`).
 //!
@@ -17,24 +20,36 @@
 use std::sync::Arc;
 
 use rand_core::CryptoRng;
+#[cfg(feature = "rsa-kem-hazmat")]
+use rsa::Oaep;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use rsa::signature::{RandomizedSigner, SignatureEncoding, Verifier};
-use rsa::{Oaep, RsaPrivateKey, RsaPublicKey};
+use rsa::traits::PublicKeyParts;
+use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha2::Sha256;
+#[cfg(feature = "rsa-kem-hazmat")]
 use zeroize::Zeroizing;
 
 use crate::Result;
-use crate::alg::{AlgorithmId, DsaInfo, KemInfo};
+#[cfg(feature = "rsa-kem-hazmat")]
+use crate::alg::KemInfo;
+use crate::alg::{AlgorithmId, DsaInfo};
 use crate::dsa::{Dsa, DsaPrehash, PrehashInfo};
 use crate::error::Error;
+#[cfg(feature = "rsa-kem-hazmat")]
 use crate::kem::Kem;
-use crate::key::{KeyPair, PublicKey, SecretKey, SharedSecret};
+#[cfg(feature = "rsa-kem-hazmat")]
+use crate::key::SharedSecret;
+use crate::key::{KeyPair, PublicKey, SecretKey};
 
 /// Identifier for the RSA-2048 OAEP-SHA256 key-transport KEM.
+#[cfg(feature = "rsa-kem-hazmat")]
 pub const RSA_2048_OAEP: AlgorithmId = AlgorithmId::new("RSA-2048-OAEP-SHA256");
 /// Identifier for the RSA-3072 OAEP-SHA256 key-transport KEM.
+#[cfg(feature = "rsa-kem-hazmat")]
 pub const RSA_3072_OAEP: AlgorithmId = AlgorithmId::new("RSA-3072-OAEP-SHA256");
 /// Identifier for the RSA-4096 OAEP-SHA256 key-transport KEM.
+#[cfg(feature = "rsa-kem-hazmat")]
 pub const RSA_4096_OAEP: AlgorithmId = AlgorithmId::new("RSA-4096-OAEP-SHA256");
 /// Identifier for RSA-2048 PSS-SHA256 signatures.
 pub const RSA_2048_PSS: AlgorithmId = AlgorithmId::new("RSA-2048-PSS-SHA256");
@@ -44,11 +59,13 @@ pub const RSA_3072_PSS: AlgorithmId = AlgorithmId::new("RSA-3072-PSS-SHA256");
 pub const RSA_4096_PSS: AlgorithmId = AlgorithmId::new("RSA-4096-PSS-SHA256");
 
 /// All RSA KEM (OAEP key transport) parameter sets.
+#[cfg(feature = "rsa-kem-hazmat")]
 pub const KEM_ALGORITHMS: [AlgorithmId; 3] = [RSA_2048_OAEP, RSA_3072_OAEP, RSA_4096_OAEP];
 /// All RSA PSS signature parameter sets.
 pub const DSA_ALGORITHMS: [AlgorithmId; 3] = [RSA_2048_PSS, RSA_3072_PSS, RSA_4096_PSS];
 
 /// Shared-secret length for the OAEP key-transport KEM.
+#[cfg(feature = "rsa-kem-hazmat")]
 const SS_LEN: usize = 32;
 
 fn generate_keypair(id: AlgorithmId, bits: usize, mut rng: &mut dyn CryptoRng) -> Result<KeyPair> {
@@ -66,24 +83,40 @@ fn generate_keypair(id: AlgorithmId, bits: usize, mut rng: &mut dyn CryptoRng) -
     })
 }
 
-fn private_from(key: &SecretKey, id: AlgorithmId) -> Result<RsaPrivateKey> {
+fn private_from(key: &SecretKey, id: AlgorithmId, expected_bits: usize) -> Result<RsaPrivateKey> {
     let bytes = key.bytes_for(id)?;
-    RsaPrivateKey::from_pkcs8_der(bytes).map_err(|e| Error::InvalidKey(e.to_string()))
+    let private =
+        RsaPrivateKey::from_pkcs8_der(bytes).map_err(|e| Error::InvalidKey(e.to_string()))?;
+    validate_modulus_bits(private.n().bits(), expected_bits)?;
+    Ok(private)
 }
 
-fn public_from(key: &PublicKey, id: AlgorithmId) -> Result<RsaPublicKey> {
+fn public_from(key: &PublicKey, id: AlgorithmId, expected_bits: usize) -> Result<RsaPublicKey> {
     let bytes = key.bytes_for(id)?;
-    RsaPublicKey::from_public_key_der(bytes).map_err(|e| Error::InvalidKey(e.to_string()))
+    let public =
+        RsaPublicKey::from_public_key_der(bytes).map_err(|e| Error::InvalidKey(e.to_string()))?;
+    validate_modulus_bits(public.n().bits(), expected_bits)?;
+    Ok(public)
 }
 
-fn derive_public(key: &SecretKey, id: AlgorithmId) -> Result<PublicKey> {
-    let private = private_from(key, id)?;
+fn validate_modulus_bits(actual: u32, expected: usize) -> Result<()> {
+    if actual as usize != expected {
+        return Err(Error::InvalidKey(format!(
+            "RSA modulus has {actual} bits; algorithm requires exactly {expected} bits"
+        )));
+    }
+    Ok(())
+}
+
+fn derive_public(key: &SecretKey, id: AlgorithmId, expected_bits: usize) -> Result<PublicKey> {
+    let private = private_from(key, id, expected_bits)?;
     let der = RsaPublicKey::from(&private)
         .to_public_key_der()
         .map_err(|e| Error::Backend(e.to_string()))?;
     Ok(PublicKey::from_bytes(id, der.as_bytes().to_vec()))
 }
 
+#[cfg(feature = "rsa-kem-hazmat")]
 macro_rules! define_rsa_oaep {
     ($(#[$doc:meta])* $adapter:ident, $id:expr, $bits:literal, $pk_len:literal, $sk_len:literal) => {
         $(#[$doc])*
@@ -109,7 +142,7 @@ macro_rules! define_rsa_oaep {
             }
 
             fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
-                derive_public(secret, $id)
+                derive_public(secret, $id, $bits)
             }
 
             fn encapsulate(
@@ -117,7 +150,7 @@ macro_rules! define_rsa_oaep {
                 recipient: &PublicKey,
                 mut rng: &mut dyn CryptoRng,
             ) -> Result<(Vec<u8>, SharedSecret)> {
-                let public = public_from(recipient, $id)?;
+                let public = public_from(recipient, $id, $bits)?;
                 let mut secret = Zeroizing::new([0u8; SS_LEN]);
                 rng.fill_bytes(secret.as_mut());
                 let ct = public
@@ -127,7 +160,7 @@ macro_rules! define_rsa_oaep {
             }
 
             fn decapsulate(&self, secret: &SecretKey, ciphertext: &[u8]) -> Result<SharedSecret> {
-                let private = private_from(secret, $id)?;
+                let private = private_from(secret, $id, $bits)?;
                 let plain = private
                     .decrypt(Oaep::<Sha256>::new(), ciphertext)
                     .map_err(|_| Error::DecapsulationFailed)?;
@@ -163,7 +196,7 @@ macro_rules! define_rsa_pss {
             }
 
             fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
-                derive_public(secret, $id)
+                derive_public(secret, $id, $bits)
             }
 
             fn sign(
@@ -172,7 +205,7 @@ macro_rules! define_rsa_pss {
                 message: &[u8],
                 mut rng: &mut dyn CryptoRng,
             ) -> Result<Vec<u8>> {
-                let private = private_from(key, $id)?;
+                let private = private_from(key, $id, $bits)?;
                 let sk = rsa::pss::SigningKey::<Sha256>::new(private);
                 let sig = sk
                     .try_sign_with_rng(&mut rng, message)
@@ -181,7 +214,7 @@ macro_rules! define_rsa_pss {
             }
 
             fn verify(&self, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()> {
-                let public = public_from(key, $id)?;
+                let public = public_from(key, $id, $bits)?;
                 let vk = rsa::pss::VerifyingKey::<Sha256>::new(public);
                 let sig = rsa::pss::Signature::try_from(signature)
                     .map_err(|e| Error::InvalidKey(e.to_string()))?;
@@ -212,7 +245,7 @@ macro_rules! define_rsa_pss {
                         actual: digest.len(),
                     });
                 }
-                let private = private_from(key, $id)?;
+                let private = private_from(key, $id, $bits)?;
                 let sk = rsa::pss::SigningKey::<Sha256>::new(private);
                 let sig = sk
                     .sign_prehash_with_rng(&mut rng, digest)
@@ -234,7 +267,7 @@ macro_rules! define_rsa_pss {
                         actual: digest.len(),
                     });
                 }
-                let public = public_from(key, $id)?;
+                let public = public_from(key, $id, $bits)?;
                 let vk = rsa::pss::VerifyingKey::<Sha256>::new(public);
                 let sig = rsa::pss::Signature::try_from(signature)
                     .map_err(|e| Error::InvalidKey(e.to_string()))?;
@@ -245,14 +278,17 @@ macro_rules! define_rsa_pss {
     };
 }
 
+#[cfg(feature = "rsa-kem-hazmat")]
 define_rsa_oaep!(
     /// RSA-2048 OAEP-SHA256 key-transport KEM.
     RsaOaep2048, RSA_2048_OAEP, 2048, 294, 1230
 );
+#[cfg(feature = "rsa-kem-hazmat")]
 define_rsa_oaep!(
     /// RSA-3072 OAEP-SHA256 key-transport KEM.
     RsaOaep3072, RSA_3072_OAEP, 3072, 422, 1800
 );
+#[cfg(feature = "rsa-kem-hazmat")]
 define_rsa_oaep!(
     /// RSA-4096 OAEP-SHA256 key-transport KEM.
     RsaOaep4096, RSA_4096_OAEP, 4096, 550, 2400
@@ -272,6 +308,7 @@ define_rsa_pss!(
 
 /// Look up an RSA OAEP key-transport KEM by identifier.
 #[must_use]
+#[cfg(feature = "rsa-kem-hazmat")]
 pub fn kem_by_id(id: AlgorithmId) -> Option<Arc<dyn Kem>> {
     match id {
         RSA_2048_OAEP => Some(Arc::new(RsaOaep2048)),

@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Threshold-signature capability traits — **design surface, pending review**.
+//! Threshold-signature and distributed-key-generation capability traits.
 //!
 //! Threshold schemes (FROST over Ed25519/P-256/P-384/secp256k1/BLS12-381,
 //! BLS threshold) are not DSA-shaped: signing is an interactive protocol
 //! between share-holders, and key generation may be dealerless (DKG). This
 //! module fixes the *contract* Meliora offers so that any threshold
-//! engine can implement it; no built-in implementation ships
-//! yet. The round structure below mirrors FROST (RFC 9591): a commitment
-//! round, then a partial-signature round, then combination.
+//! engine can implement it. The built-in provider includes
+//! FROST signing and DKG when the `frost` feature is enabled. The signing
+//! structure mirrors RFC 9591: a commitment round, then a partial-signature
+//! round, then combination.
 //!
 //! Design constraints encoded here:
 //! - All wire types are opaque byte vectors: the engine defines encodings,
 //!   Meliora defines the flow. This keeps the trait dyn-safe and lets HSM or
 //!   plugin engines hold share material opaquely (same as [`SecretKey`]).
-//! - Dealerless DKG is deliberately *not* modeled yet — it is a multi-round
-//!   protocol whose shape differs across engines; it lands as its own trait
-//!   once this surface has been validated.
+//! - Dealerless DKG is modeled as a round-agnostic participant state machine,
+//!   allowing different engines to implement the same driver contract.
 
 use rand_core::CryptoRng;
 
@@ -136,6 +136,74 @@ pub struct PartialSignature {
     pub share: Vec<u8>,
 }
 
+/// One participant's authenticated public verifying share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyingShare {
+    /// 1-based participant identifier.
+    pub participant: u16,
+    /// Scheme-defined serialized verifying share.
+    pub share: Vec<u8>,
+}
+
+/// Authenticated public information required for threshold signing.
+///
+/// This package must be distributed with integrity protection. In particular,
+/// verifying shares supplied by signers during a signing session must never be
+/// substituted for the values recorded here at key-generation time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThresholdPublicKeyPackage {
+    group_key: PublicKey,
+    threshold: u16,
+    verifying_shares: Vec<VerifyingShare>,
+}
+
+impl ThresholdPublicKeyPackage {
+    /// Construct and structurally validate a threshold public-key package.
+    ///
+    /// Scheme implementations perform the remaining encoding and group-key
+    /// consistency checks when the package is used.
+    pub fn new(
+        group_key: PublicKey,
+        threshold: u16,
+        mut verifying_shares: Vec<VerifyingShare>,
+    ) -> Result<Self> {
+        verifying_shares.sort_by_key(|share| share.participant);
+        let valid_threshold = threshold != 0 && usize::from(threshold) <= verifying_shares.len();
+        let valid_participants = verifying_shares.iter().all(|share| share.participant != 0)
+            && verifying_shares
+                .windows(2)
+                .all(|pair| pair[0].participant != pair[1].participant);
+        if !valid_threshold || !valid_participants {
+            return Err(crate::Error::InvalidKey(
+                "invalid threshold public-key package".into(),
+            ));
+        }
+        Ok(Self {
+            group_key,
+            threshold,
+            verifying_shares,
+        })
+    }
+
+    /// Joint public key for the threshold group.
+    #[must_use]
+    pub fn group_key(&self) -> &PublicKey {
+        &self.group_key
+    }
+
+    /// Minimum number of signers required to produce a signature.
+    #[must_use]
+    pub const fn threshold(&self) -> u16 {
+        self.threshold
+    }
+
+    /// Authenticated participant verifying shares.
+    #[must_use]
+    pub fn verifying_shares(&self) -> &[VerifyingShare] {
+        &self.verifying_shares
+    }
+}
+
 /// A `t`-of-`n` threshold signature scheme whose combined output verifies
 /// under a plain [`crate::Dsa`] of the underlying algorithm.
 pub trait ThresholdDsa: Send + Sync {
@@ -144,8 +212,8 @@ pub trait ThresholdDsa: Send + Sync {
     fn info(&self) -> DsaInfo;
 
     /// Split a fresh key into `n` shares with reconstruction threshold `t`
-    /// (trusted-dealer generation). Returns the group public key and the
-    /// shares. Dealerless DKG is a separate, future trait.
+    /// (trusted-dealer generation). Returns an authenticated public package
+    /// containing the group key, threshold, and participant verifying shares.
     ///
     /// # Errors
     /// Invalid parameters (`t == 0`, `t > n`) or scheme failures.
@@ -154,7 +222,13 @@ pub trait ThresholdDsa: Send + Sync {
         threshold: u16,
         shares: u16,
         rng: &mut dyn CryptoRng,
-    ) -> Result<(PublicKey, Vec<KeyShare>)>;
+    ) -> Result<(ThresholdPublicKeyPackage, Vec<KeyShare>)>;
+
+    /// Derive the public verifying share corresponding to a secret key share.
+    ///
+    /// DKG participants use this to contribute their verifying share to an
+    /// authenticated [`ThresholdPublicKeyPackage`].
+    fn verifying_share(&self, share: &KeyShare) -> Result<VerifyingShare>;
 
     /// Round 1: produce a nonce commitment for one participant.
     ///
@@ -171,7 +245,7 @@ pub trait ThresholdDsa: Send + Sync {
     fn partial_sign(
         &self,
         share: &KeyShare,
-        group_key: &PublicKey,
+        public_package: &ThresholdPublicKeyPackage,
         nonce: SecretKey,
         commitments: &[(u16, Vec<u8>)],
         message: &[u8],
@@ -185,7 +259,7 @@ pub trait ThresholdDsa: Send + Sync {
     /// participant where the engine supports it).
     fn combine(
         &self,
-        group_key: &PublicKey,
+        public_package: &ThresholdPublicKeyPackage,
         commitments: &[(u16, Vec<u8>)],
         partials: &[PartialSignature],
         message: &[u8],
