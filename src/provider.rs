@@ -343,6 +343,8 @@ impl Provider for SoftwareProvider {
         ids.extend(crate::schemes::lamport::ALGORITHMS);
         #[cfg(feature = "xmss")]
         ids.extend(crate::schemes::xmss::ALGORITHMS);
+        #[cfg(feature = "xmss-extra-depths")]
+        ids.extend(crate::schemes::xmss::EXTRA_ALGORITHMS);
         ids
     }
 

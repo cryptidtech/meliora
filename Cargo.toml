@@ -47,7 +47,7 @@ rsa = { version = "0.10.0-rc.18", optional = true }
 sha3 = { version = "0.12", features = ["zeroize"], optional = true }
 blsful = { version = "4.0", default-features = false, features = ["rust"], optional = true }
 lamport_signature_plus = { version = "0.5.0-rc2", optional = true }
-xmss = { version = "0.1.0-pre.0", optional = true }
+pq-xmss = { version = "0.1.2", optional = true }
 frost-dkg = { version = "0.6.0", features = ["p256", "p384", "k256"], optional = true }
 frost-p256 = { version = "3", optional = true }
 frost-secp256k1 = { version = "3", optional = true }
@@ -115,7 +115,8 @@ lamport = [
     "dep:blake2",
     "dep:blake3",
 ]
-xmss = ["dep:xmss"]
+xmss = ["dep:pq-xmss"]
+xmss-extra-depths = ["xmss", "pq-xmss/extra-depths"]
 mceliece-kem = ["dep:pq-mceliece"]
 fn-dsa = ["dep:fn-dsa", "dep:rand_core_06"]
 frost = [
