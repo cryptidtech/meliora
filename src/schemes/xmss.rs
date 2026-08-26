@@ -107,7 +107,7 @@ macro_rules! define_xmss {
 define_xmss!(
     /// XMSS-SHA2_10_256: 1,024 signatures per key.
     XmssSha2_10_256Scheme,
-    pq_xmss::XmssSha2_10_256,
+    pq_xmss::XmssSha2_256<pq_xmss::H10>,
     XMSS_SHA2_10_256,
     10,
     "RFC 8391 (XMSS)"
@@ -115,7 +115,7 @@ define_xmss!(
 define_xmss!(
     /// XMSS-SHA2_16_256: 65,536 signatures per key.
     XmssSha2_16_256Scheme,
-    pq_xmss::XmssSha2_16_256,
+    pq_xmss::XmssSha2_256<pq_xmss::H16>,
     XMSS_SHA2_16_256,
     16,
     "RFC 8391 (XMSS)"
@@ -123,7 +123,7 @@ define_xmss!(
 define_xmss!(
     /// XMSS-SHA2_20_256: 1,048,576 signatures per key.
     XmssSha2_20_256Scheme,
-    pq_xmss::XmssSha2_20_256,
+    pq_xmss::XmssSha2_256<pq_xmss::H20>,
     XMSS_SHA2_20_256,
     20,
     "RFC 8391 (XMSS)"
