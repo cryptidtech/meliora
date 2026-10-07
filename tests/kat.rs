@@ -12,6 +12,14 @@
 //! - Ed25519: RFC 8032 section 7.1 (TEST 1-3); Ed448: section 7.4 (the three
 //!   empty-context vectors).
 
+#[cfg(any(
+    feature = "ml-kem",
+    feature = "x25519",
+    feature = "x448",
+    feature = "ed25519",
+    feature = "ed448",
+    feature = "hybrid"
+))]
 fn unhex(parts: &[&str]) -> Vec<u8> {
     hex::decode(parts.concat()).unwrap()
 }
