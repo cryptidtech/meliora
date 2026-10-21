@@ -7,7 +7,7 @@
 //! (randomized) per the FIPS default, so the RNG parameter is consumed.
 //! Secret keys are stored as the 32-byte `ξ` seed and expanded on use.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, Keypair, MlDsa44, MlDsa65, MlDsa87,
@@ -34,6 +34,54 @@ pub const ALGORITHMS: [AlgorithmId; 3] = [ML_DSA_44, ML_DSA_65, ML_DSA_87];
 
 /// Byte length of the `ξ` signing-key seed.
 const SEED_LEN: usize = 32;
+
+/// Decoded verifying keys kept per parameter set.
+///
+/// Decoding expands the public matrix and is about three quarters of an
+/// ML-DSA-87 verify, while one key usually signs many messages (every entry
+/// of a signed log, say). Each decoded key is tens of KiB, so the cache
+/// is small.
+const VERIFYING_KEY_CACHE_LEN: usize = 16;
+
+/// Recently decoded verifying keys, keyed by their full encoded bytes, most
+/// recently used first. Public material only.
+struct VerifyingKeyCache<K> {
+    entries: Mutex<Vec<(Vec<u8>, Arc<K>)>>,
+}
+
+impl<K> VerifyingKeyCache<K> {
+    const fn new() -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The decoded key for `encoded`, decoding it with `decode` on a miss.
+    /// The lock is not held while decoding.
+    fn get_or_decode(&self, encoded: &[u8], decode: impl FnOnce() -> K) -> Arc<K> {
+        if let Some(key) = self.lookup(encoded) {
+            return key;
+        }
+        let key = Arc::new(decode());
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if !entries.iter().any(|(bytes, _)| bytes.as_slice() == encoded) {
+            entries.insert(0, (encoded.to_vec(), Arc::clone(&key)));
+            entries.truncate(VERIFYING_KEY_CACHE_LEN);
+        }
+        key
+    }
+
+    fn lookup(&self, encoded: &[u8]) -> Option<Arc<K>> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = entries
+            .iter()
+            .position(|(bytes, _)| bytes.as_slice() == encoded)?;
+        let entry = entries.remove(index);
+        let key = Arc::clone(&entry.1);
+        entries.insert(0, entry);
+        Some(key)
+    }
+}
 
 macro_rules! define_ml_dsa {
     ($(#[$doc:meta])* $adapter:ident, $params:ty, $id:expr, $level:literal, $vk_len:literal, $sig_len:literal) => {
@@ -133,7 +181,8 @@ macro_rules! define_ml_dsa {
                         actual: bytes.len(),
                     }
                 })?;
-                let vk = VerifyingKey::<$params>::decode(&encoded);
+                static CACHE: VerifyingKeyCache<VerifyingKey<$params>> = VerifyingKeyCache::new();
+                let vk = CACHE.get_or_decode(bytes, || VerifyingKey::<$params>::decode(&encoded));
                 let sig_encoded = EncodedSignature::<$params>::try_from(signature).map_err(|_| {
                     Error::InvalidLength {
                         field: "signature",
@@ -188,5 +237,71 @@ pub fn by_id_with_context(id: AlgorithmId, context: &[u8]) -> Option<Result<Arc<
         ML_DSA_65 => Some(build::<MlDsa65Scheme>(context)),
         ML_DSA_87 => Some(build::<MlDsa87Scheme>(context)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use getrandom::{SysRng, rand_core::UnwrapErr};
+    use std::cell::Cell;
+
+    #[test]
+    fn cache_hits_share_the_decoded_key_and_evict_the_oldest() {
+        let cache = VerifyingKeyCache::<u32>::new();
+        let decodes = Cell::new(0);
+        let get = |bytes: &[u8]| {
+            cache.get_or_decode(bytes, || {
+                decodes.set(decodes.get() + 1);
+                u32::from(bytes[0])
+            })
+        };
+
+        let first = get(&[1]);
+        assert!(
+            Arc::ptr_eq(&first, &get(&[1])),
+            "a hit returns the cached key"
+        );
+        assert_eq!(decodes.get(), 1);
+
+        // fill past capacity while keeping [1] recently used
+        for b in 2..=u8::try_from(VERIFYING_KEY_CACHE_LEN + 1).unwrap() {
+            get(&[b]);
+            get(&[1]);
+        }
+        let before = decodes.get();
+        get(&[1]);
+        assert_eq!(
+            decodes.get(),
+            before,
+            "a recently used key survives eviction"
+        );
+        get(&[2]);
+        assert_eq!(
+            decodes.get(),
+            before + 1,
+            "the least recently used key was evicted"
+        );
+    }
+
+    #[test]
+    fn verify_with_a_warm_cache_still_binds_signatures_to_their_key() {
+        let mut rng = UnwrapErr(SysRng);
+        let dsa = MlDsa87Scheme::default();
+        let (a, b) = (
+            dsa.generate(&mut rng).unwrap(),
+            dsa.generate(&mut rng).unwrap(),
+        );
+        let msg = b"signed log entry";
+        let sig_a = dsa.sign(&a.secret, msg, &mut rng).unwrap();
+        let sig_b = dsa.sign(&b.secret, msg, &mut rng).unwrap();
+
+        for _ in 0..2 {
+            dsa.verify(&a.public, msg, &sig_a).unwrap();
+            dsa.verify(&b.public, msg, &sig_b).unwrap();
+            assert!(dsa.verify(&a.public, msg, &sig_b).is_err());
+            assert!(dsa.verify(&b.public, msg, &sig_a).is_err());
+            assert!(dsa.verify(&a.public, b"another entry", &sig_a).is_err());
+        }
     }
 }
