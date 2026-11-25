@@ -1,0 +1,139 @@
+name: Meliora CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@032958afbdc797a9164d3bc0b56325c1308924a5 # 1.97.1
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy (-D warnings)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@032958afbdc797a9164d3bc0b56325c1308924a5 # 1.97.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Clippy, all features
+        run: cargo clippy --all-features --all-targets -- -D warnings
+      - name: Clippy, trait-only
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
+
+  trait-only:
+    name: trait-only build (no schemes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@032958afbdc797a9164d3bc0b56325c1308924a5 # 1.97.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Build with no features
+        run: cargo build --no-default-features
+      - name: Test with no features
+        run: cargo test --no-default-features
+
+  feature-matrix:
+    name: feature ${{ matrix.feature }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        feature:
+          - ed25519
+          - x25519
+          - x448
+          - ed448
+          - frodo-kem
+          - mayo
+          - p256
+          - p384
+          - k256
+          - p521
+          - ecdsa
+          - ml-kem
+          - ml-dsa
+          - sntrup-kem
+          - slh-dsa
+          - hqc-kem
+          - fn-dsa
+          - rsa
+          - hybrid
+          - bls
+          - lamport
+          - xmss
+          - frost
+          - serde
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@032958afbdc797a9164d3bc0b56325c1308924a5 # 1.97.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: ${{ matrix.feature }}
+      - name: Build with only this feature
+        run: cargo build --no-default-features --features ${{ matrix.feature }}
+      - name: Test with only this feature
+        run: cargo test --no-default-features --features ${{ matrix.feature }}
+
+  all-features:
+    name: all features
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@032958afbdc797a9164d3bc0b56325c1308924a5 # 1.97.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Test everything (schemes, hybrids, threshold, serde matrix)
+        run: cargo test --all-features
+
+  msrv:
+    name: MSRV check (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1d1eb14921d9c2d8ea575663e5fe3a0b57868a05 # 1.89
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: msrv
+      - name: Check the claimed rust-version compiles
+        run: cargo check --all-features
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@032958afbdc797a9164d3bc0b56325c1308924a5 # 1.97.1
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Audit dependencies
+        # RSA-OAEP is quarantined behind rsa-kem-hazmat while no patched RSA
+        # backend exists. Keep the exception explicit so every other advisory
+        # still fails CI.
+        run: cargo audit --ignore RUSTSEC-2023-0071
