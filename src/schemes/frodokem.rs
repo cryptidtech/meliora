@@ -142,7 +142,10 @@ impl Kem for FrodoKem {
             .alg
             .decryption_key_from_bytes(dk_bytes)
             .map_err(|e| Error::InvalidKey(e.to_string()))?;
-        let ek = self.alg.encryption_key_from_decryption_key(&dk);
+        let ek = self
+            .alg
+            .encryption_key_from_decryption_key(&dk)
+            .map_err(|e| Error::InvalidKey(e.to_string()))?;
         Ok(PublicKey::from_bytes(self.id, ek.as_ref().to_vec()))
     }
 
@@ -160,9 +163,9 @@ impl Kem for FrodoKem {
                 expected: self.alg.params().ciphertext_length,
                 actual: ciphertext.len(),
             })?;
-        let (ss, _msg) = self
+        let ss = self
             .alg
-            .decapsulate(&dk, &ct)
+            .decapsulate_shared_secret(&dk, &ct)
             .map_err(|e| Error::Backend(e.to_string()))?;
         Ok(SharedSecret::new(ss.as_ref().to_vec()))
     }
