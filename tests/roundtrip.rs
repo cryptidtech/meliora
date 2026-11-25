@@ -24,7 +24,6 @@ use meliora::{Provider, SoftwareProvider};
     feature = "lamport",
     feature = "xmss",
     feature = "frost",
-    feature = "mceliece-kem",
     feature = "fn-dsa"
 ))]
 use getrandom::{SysRng, rand_core::UnwrapErr};
@@ -50,7 +49,6 @@ use getrandom::{SysRng, rand_core::UnwrapErr};
     feature = "lamport",
     feature = "xmss",
     feature = "frost",
-    feature = "mceliece-kem",
     feature = "fn-dsa"
 ))]
 fn rng() -> UnwrapErr<SysRng> {
@@ -1120,42 +1118,6 @@ mod frostdkg {
             t.combine(&public_package, &commitments, &malformed, msg)
                 .is_err()
         );
-    }
-}
-
-#[cfg(feature = "mceliece-kem")]
-mod mceliece {
-    use super::*;
-    use meliora::schemes::mceliece::{algorithms, by_id};
-
-    #[test]
-    fn encap_decap_roundtrip_smallest_fast_set() {
-        // 348864f: smallest keys, fast keygen — keeps the test tractable.
-        let id = algorithms()
-            .into_iter()
-            .find(|a| a.as_str().contains("348864f"))
-            .expect("348864f enabled in default backend build");
-        let kem = by_id(id).unwrap();
-        let info = kem.info();
-        let kp = kem.generate(&mut rng()).unwrap();
-        assert_eq!(kp.public.as_bytes().len(), info.public_key_len);
-        let (ct, ss_sender) = kem.encapsulate(&kp.public, &mut rng()).unwrap();
-        assert_eq!(ct.len(), info.ciphertext_len);
-        let ss_recipient = kem.decapsulate(&kp.secret, &ct).unwrap();
-        assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes());
-        assert_eq!(ss_sender.len(), info.shared_secret_len);
-        assert_eq!(kem.public_key(&kp.secret).unwrap(), kp.public);
-    }
-
-    #[test]
-    fn all_enabled_sets_constructible() {
-        let ids = algorithms();
-        assert!(!ids.is_empty());
-        for id in ids {
-            let kem = by_id(id).unwrap();
-            assert_eq!(kem.info().id, id);
-            assert!(kem.info().claimed_nist_level.is_some());
-        }
     }
 }
 

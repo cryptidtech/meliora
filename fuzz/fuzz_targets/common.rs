@@ -1,21 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shared helpers for the meliora fuzz targets.
-//!
-//! Classic McEliece is deliberately excluded from every list: any valid
-//! 32-byte seed triggers a full (hundreds-of-milliseconds) keypair
-//! regeneration, which starves the fuzzer. Its decode paths are exercised
-//! by the seed-length checks the cheap first iteration hits anyway.
 
 use meliora::AlgorithmId;
 use meliora::{Provider, SoftwareProvider};
 
 /// Fuzz-friendly KEM ids (decapsulation cost bounded per iteration).
 pub fn kem_ids() -> Vec<AlgorithmId> {
-    SoftwareProvider::new()
-        .kem_algorithms()
-        .into_iter()
-        .filter(|id| !id.as_str().starts_with("mceliece"))
-        .collect()
+    SoftwareProvider::new().kem_algorithms()
 }
 
 /// All DSA ids (verification is cheap everywhere).

@@ -191,8 +191,6 @@ impl Provider for SoftwareProvider {
         ids.extend(crate::schemes::hqc::ALGORITHMS);
         #[cfg(feature = "rsa-kem-hazmat")]
         ids.extend(crate::schemes::rsa::KEM_ALGORITHMS);
-        #[cfg(feature = "mceliece-kem")]
-        ids.extend(crate::schemes::mceliece::algorithms());
         #[cfg(feature = "p256")]
         ids.extend([crate::schemes::p256kem::DHKEM_P256_HKDF_SHA256]);
         #[cfg(feature = "p384")]
@@ -255,10 +253,6 @@ impl Provider for SoftwareProvider {
         }
         #[cfg(feature = "rsa-kem-hazmat")]
         if let Some(kem) = crate::schemes::rsa::kem_by_id(id) {
-            return Some(kem);
-        }
-        #[cfg(feature = "mceliece-kem")]
-        if let Some(kem) = crate::schemes::mceliece::by_id(id) {
             return Some(kem);
         }
         #[cfg(feature = "p256")]

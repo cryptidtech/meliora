@@ -1185,7 +1185,6 @@ dependencies = [
  "p521",
  "postcard",
  "pq-mayo",
- "pq-mceliece",
  "pq-xmss",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
@@ -1436,23 +1435,6 @@ dependencies = [
  "shake",
  "signature",
  "subtle",
- "thiserror",
- "zeroize",
-]
-
-[[package]]
-name = "pq-mceliece"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1eedaa25b6a7dedcddf5417a1f41b405d84cc6d80aec4b6b9aae26facb0a33ed"
-dependencies = [
- "ctutils",
- "hex",
- "hybrid-array",
- "kem",
- "rand_core 0.10.1",
- "serde",
- "shake",
  "thiserror",
  "zeroize",
 ]

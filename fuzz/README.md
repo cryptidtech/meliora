@@ -13,11 +13,6 @@ outcomes.
 | `key_decode` | arbitrary secret bytes through public-key derivation |
 | `context_dsa` | arbitrary context + key + signature through context-bound verify |
 
-Classic McEliece is excluded (a valid 32-byte seed triggers a full keypair
-regeneration per iteration and starves the fuzzer). Classic McEliece is also
-deprecated for new keys/encryption, so this
-exclusion costs decapsulate coverage only on an already-legacy decrypt path.
-
 Known-uncovered surfaces: the threshold wire types (`DkgMessage` payloads,
 `PartialSignature`/`SigningCommitment` bytes) parse peer-supplied data but
 need a live stateful participant to reach, so they are not fuzzed here.

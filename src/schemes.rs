@@ -22,9 +22,6 @@ pub mod frostsign;
 #[cfg(feature = "mayo")]
 pub mod mayo;
 
-#[cfg(feature = "mceliece-kem")]
-pub mod mceliece;
-
 #[cfg(any(feature = "p256", feature = "p384", feature = "k256", feature = "p521"))]
 pub mod ecdsa;
 

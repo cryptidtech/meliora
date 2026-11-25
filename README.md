@@ -41,7 +41,6 @@ no scheme dependencies.
 | `ed25519` | Ed25519 (RFC 8032) | `ed25519-dalek` |
 | `x25519` | DHKEM(X25519, HKDF-SHA256) (RFC 9180) | `x25519-dalek` + `hkdf` |
 | `frodo-kem` | FrodoKEM-640/976/1344, AES + SHAKE (salted spec) | `frodo-kem-rs` |
-| `mceliece-kem` | Classic McEliece, all enabled parameter sets (deprecated — decrypt/legacy load only, no new keys) | `pq-mceliece` |
 | `mayo` | MAYO-1/2/3/5 (NIST PQC signature on-ramp) | `pq-mayo` |
 | `ml-kem` | ML-KEM-512/768/1024 (FIPS 203, seed-stored keys) | `ml-kem` |
 | `ml-dsa` | ML-DSA-44/65/87 (FIPS 204, native context strings) | `ml-dsa` |
