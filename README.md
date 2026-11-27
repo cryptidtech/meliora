@@ -54,7 +54,7 @@ no scheme dependencies.
 | `rsa` | RSA-2048/3072/4096 OAEP key-transport KEM + PSS signatures | `rsa` |
 | `p256` (also) | DHKEM(P-256, HKDF-SHA256) — RFC 9180 | `p256` |
 | `p384` (also) | DHKEM(P-384, HKDF-SHA384) — RFC 9180 | `p384` |
-| `hybrid` | X25519+ML-KEM-768; with `p256`/`p384`: P-256+ML-KEM-768, P-384+ML-KEM-1024 (labeled SHA3-256 combiner) | `sha3` |
+| `hybrid` | X25519+ML-KEM-768; with `p256`/`p384`: P-256+ML-KEM-768, P-384+ML-KEM-1024. With `hqc-kem`: X25519+HQC-128/192, P-256+HQC-128/192, P-384+HQC-256. With `frodo-kem`: X25519+FrodoKEM-640/976 (AES and SHAKE), P-256+FrodoKEM-640-AES and 976-SHAKE, P-384+FrodoKEM-1344 (AES and SHAKE). With `sntrup-kem`: X25519+sntrup761/857, P-256+sntrup761/857, P-384+sntrup1277. 21 in all, DHKEM first; labeled SHA3-256 combiner | `sha3` |
 | `bls` | BLS12-381 G1/G2 (message augmentation, deterministic) | `blsful` (pure Rust) |
 | `lamport` | Lamport one-time signatures + threshold Lamport (`StatefulDsa`, `OneShotThresholdDsa`) | `lamport_signature_plus` |
 | `xmss` | XMSS-SHA2 10/16/20_256 (RFC 8391, `StatefulDsa`) | `xmss` |
