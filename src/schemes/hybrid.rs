@@ -221,3 +221,105 @@ impl Kem for HybridKem {
         Ok(self.combine(&ss1, &ss2, ct1, ct2))
     }
 }
+
+/// The classical-plus-post-quantum hybrids beyond ML-KEM: each pairs an
+/// X25519, P-256 or P-384 DHKEM with an HQC, FrodoKEM or sntrup parameter
+/// set of matching strength. Keys and secrets are the DHKEM's followed by
+/// the post-quantum KEM's.
+macro_rules! hybrids {
+    ($(
+        [$($feature:literal),+]
+        $id:ident = $name:literal, $ctor:ident, $first:expr, $second:expr;
+    )*) => {
+        $(
+            #[doc = concat!("Identifier for the `", $name, "` hybrid.")]
+            #[cfg(all($(feature = $feature),+))]
+            pub const $id: AlgorithmId = AlgorithmId::new($name);
+        )*
+
+        impl HybridKem {
+            $(
+                #[doc = concat!("The `", $name, "` hybrid.")]
+                #[cfg(all($(feature = $feature),+))]
+                #[must_use]
+                pub fn $ctor() -> Self {
+                    Self::new($id, Arc::new($first), Arc::new($second))
+                }
+            )*
+        }
+
+        /// Every hybrid in the table the enabled features provide, with its
+        /// constructor.
+        fn table() -> Vec<(AlgorithmId, fn() -> HybridKem)> {
+            [$(
+                {
+                    #[cfg(all($(feature = $feature),+))]
+                    let entry: Option<(AlgorithmId, fn() -> HybridKem)> =
+                        Some(($id, HybridKem::$ctor));
+                    #[cfg(not(all($(feature = $feature),+)))]
+                    let entry: Option<(AlgorithmId, fn() -> HybridKem)> = None;
+                    entry
+                },
+            )*]
+            .into_iter()
+            .flatten()
+            .collect()
+        }
+    };
+}
+
+hybrids! {
+    ["x25519", "hqc-kem"] HYBRID_X25519_HQC_128 = "HYBRID-X25519-HQC-128", x25519_hqc_128,
+        super::x25519::DhKemX25519, super::hqc::Hqc128Scheme;
+    ["x25519", "hqc-kem"] HYBRID_X25519_HQC_192 = "HYBRID-X25519-HQC-192", x25519_hqc_192,
+        super::x25519::DhKemX25519, super::hqc::Hqc192Scheme;
+    ["p256", "hqc-kem"] HYBRID_P256_HQC_128 = "HYBRID-P256-HQC-128", p256_hqc_128,
+        super::p256kem::DhKemP256, super::hqc::Hqc128Scheme;
+    ["p256", "hqc-kem"] HYBRID_P256_HQC_192 = "HYBRID-P256-HQC-192", p256_hqc_192,
+        super::p256kem::DhKemP256, super::hqc::Hqc192Scheme;
+    ["p384", "hqc-kem"] HYBRID_P384_HQC_256 = "HYBRID-P384-HQC-256", p384_hqc_256,
+        super::p384kem::DhKemP384, super::hqc::Hqc256Scheme;
+
+    ["x25519", "frodo-kem"] HYBRID_X25519_FRODOKEM_640_AES = "HYBRID-X25519-FrodoKEM-640-AES",
+        x25519_frodokem_640_aes, super::x25519::DhKemX25519, super::frodokem::FRODO_640_AES;
+    ["x25519", "frodo-kem"] HYBRID_X25519_FRODOKEM_640_SHAKE = "HYBRID-X25519-FrodoKEM-640-SHAKE",
+        x25519_frodokem_640_shake, super::x25519::DhKemX25519, super::frodokem::FRODO_640_SHAKE;
+    ["x25519", "frodo-kem"] HYBRID_X25519_FRODOKEM_976_AES = "HYBRID-X25519-FrodoKEM-976-AES",
+        x25519_frodokem_976_aes, super::x25519::DhKemX25519, super::frodokem::FRODO_976_AES;
+    ["x25519", "frodo-kem"] HYBRID_X25519_FRODOKEM_976_SHAKE = "HYBRID-X25519-FrodoKEM-976-SHAKE",
+        x25519_frodokem_976_shake, super::x25519::DhKemX25519, super::frodokem::FRODO_976_SHAKE;
+    ["p256", "frodo-kem"] HYBRID_P256_FRODOKEM_640_AES = "HYBRID-P256-FrodoKEM-640-AES",
+        p256_frodokem_640_aes, super::p256kem::DhKemP256, super::frodokem::FRODO_640_AES;
+    ["p256", "frodo-kem"] HYBRID_P256_FRODOKEM_976_SHAKE = "HYBRID-P256-FrodoKEM-976-SHAKE",
+        p256_frodokem_976_shake, super::p256kem::DhKemP256, super::frodokem::FRODO_976_SHAKE;
+    ["p384", "frodo-kem"] HYBRID_P384_FRODOKEM_1344_AES = "HYBRID-P384-FrodoKEM-1344-AES",
+        p384_frodokem_1344_aes, super::p384kem::DhKemP384, super::frodokem::FRODO_1344_AES;
+    ["p384", "frodo-kem"] HYBRID_P384_FRODOKEM_1344_SHAKE = "HYBRID-P384-FrodoKEM-1344-SHAKE",
+        p384_frodokem_1344_shake, super::p384kem::DhKemP384, super::frodokem::FRODO_1344_SHAKE;
+
+    ["x25519", "sntrup-kem"] HYBRID_X25519_SNTRUP_761 = "HYBRID-X25519-sntrup761", x25519_sntrup_761,
+        super::x25519::DhKemX25519, super::sntrup::Sntrup761Scheme;
+    ["x25519", "sntrup-kem"] HYBRID_X25519_SNTRUP_857 = "HYBRID-X25519-sntrup857", x25519_sntrup_857,
+        super::x25519::DhKemX25519, super::sntrup::Sntrup857Scheme;
+    ["p256", "sntrup-kem"] HYBRID_P256_SNTRUP_761 = "HYBRID-P256-sntrup761", p256_sntrup_761,
+        super::p256kem::DhKemP256, super::sntrup::Sntrup761Scheme;
+    ["p256", "sntrup-kem"] HYBRID_P256_SNTRUP_857 = "HYBRID-P256-sntrup857", p256_sntrup_857,
+        super::p256kem::DhKemP256, super::sntrup::Sntrup857Scheme;
+    ["p384", "sntrup-kem"] HYBRID_P384_SNTRUP_1277 = "HYBRID-P384-sntrup1277", p384_sntrup_1277,
+        super::p384kem::DhKemP384, super::sntrup::Sntrup1277Scheme;
+}
+
+/// The ids of every table hybrid the enabled features provide.
+#[must_use]
+pub fn table_ids() -> Vec<AlgorithmId> {
+    table().into_iter().map(|(id, _)| id).collect()
+}
+
+/// The table hybrid with this id, if the enabled features provide it.
+#[must_use]
+pub fn by_id(id: AlgorithmId) -> Option<HybridKem> {
+    table()
+        .into_iter()
+        .find(|(entry, _)| *entry == id)
+        .map(|(_, ctor)| ctor())
+}

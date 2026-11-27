@@ -203,6 +203,8 @@ impl Provider for SoftwareProvider {
         ids.extend([crate::schemes::hybrid::HYBRID_P256_ML_KEM_768]);
         #[cfg(all(feature = "hybrid", feature = "p384"))]
         ids.extend([crate::schemes::hybrid::HYBRID_P384_ML_KEM_1024]);
+        #[cfg(feature = "hybrid")]
+        ids.extend(crate::schemes::hybrid::table_ids());
         ids
     }
 
@@ -284,6 +286,10 @@ impl Provider for SoftwareProvider {
             return Some(Arc::new(
                 crate::schemes::hybrid::HybridKem::p384_ml_kem_1024(),
             ));
+        }
+        #[cfg(feature = "hybrid")]
+        if let Some(kem) = crate::schemes::hybrid::by_id(id) {
+            return Some(Arc::new(kem));
         }
         let _ = id;
         None

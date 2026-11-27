@@ -737,6 +737,67 @@ mod hybrid {
         assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes());
     }
 
+    /// A hybrid's keys are its two components' concatenated, X25519 first,
+    /// and it encapsulates and decapsulates to the same secret.
+    fn x25519_hybrid_roundtrip(kem: &dyn Kem, second: &dyn Kem) {
+        let (info, pq) = (kem.info(), second.info());
+        assert_eq!(info.public_key_len, 32 + pq.public_key_len);
+        assert_eq!(info.secret_key_len, 32 + pq.secret_key_len);
+        assert_eq!(info.ciphertext_len, 32 + pq.ciphertext_len);
+        assert_eq!(info.claimed_nist_level, pq.claimed_nist_level);
+        let kp = kem.generate(&mut rng()).unwrap();
+        assert_eq!(kp.public.as_bytes().len(), info.public_key_len);
+        let (ct, ss_sender) = kem.encapsulate(&kp.public, &mut rng()).unwrap();
+        assert_eq!(ct.len(), info.ciphertext_len);
+        let ss_recipient = kem.decapsulate(&kp.secret, &ct).unwrap();
+        assert_eq!(ss_sender.as_bytes(), ss_recipient.as_bytes());
+    }
+
+    #[cfg(feature = "frodo-kem")]
+    #[test]
+    fn x25519_frodokem_640_roundtrip() {
+        use meliora::schemes::frodokem::{FRODO_640_AES, FRODO_640_SHAKE};
+        x25519_hybrid_roundtrip(&HybridKem::x25519_frodokem_640_aes(), &FRODO_640_AES);
+        x25519_hybrid_roundtrip(&HybridKem::x25519_frodokem_640_shake(), &FRODO_640_SHAKE);
+    }
+
+    #[cfg(feature = "sntrup-kem")]
+    #[test]
+    fn x25519_sntrup_761_roundtrip() {
+        x25519_hybrid_roundtrip(
+            &HybridKem::x25519_sntrup_761(),
+            &meliora::schemes::sntrup::Sntrup761Scheme,
+        );
+    }
+
+    /// Every table hybrid: registered with the provider, keys and ciphertexts
+    /// the two components' concatenated, and a working round trip.
+    #[cfg(all(
+        feature = "p256",
+        feature = "p384",
+        feature = "hqc-kem",
+        feature = "frodo-kem",
+        feature = "sntrup-kem"
+    ))]
+    #[test]
+    fn every_table_hybrid_is_registered_and_round_trips() {
+        use meliora::schemes::hybrid::table_ids;
+        let p = SoftwareProvider::new();
+        let ids = table_ids();
+        assert_eq!(ids.len(), 18, "5 HQC + 8 FrodoKEM + 5 sntrup hybrids");
+        for id in ids {
+            assert!(p.kem_algorithms().contains(&id), "{id:?} listed");
+            let kem = p.kem(id).unwrap_or_else(|| panic!("{id:?} resolves"));
+            assert_eq!(kem.info().id, id);
+            assert!(kem.info().claimed_nist_level.is_some(), "{id:?}");
+            let kp = kem.generate(&mut rng()).unwrap();
+            let (ct, sent) = kem.encapsulate(&kp.public, &mut rng()).unwrap();
+            assert_eq!(ct.len(), kem.info().ciphertext_len, "{id:?}");
+            let got = kem.decapsulate(&kp.secret, &ct).unwrap();
+            assert_eq!(sent.as_bytes(), got.as_bytes(), "{id:?}");
+        }
+    }
+
     #[test]
     fn tampering_either_half_changes_secret() {
         let kem = HybridKem::x25519_ml_kem_768();
