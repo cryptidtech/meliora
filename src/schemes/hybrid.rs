@@ -4,9 +4,10 @@
 //!
 //! Binding the ciphertexts is what makes the combiner IND-CCA robust — a
 //! naive `ss1 || ss2` concatenation is not. The construction follows the
-//! X-Wing pattern (SHA3 over secrets, ciphertext, and public material) but
-//! uses its own label and binds both sides symmetrically; it is **not**
-//! X-Wing wire-compatible. A vector-verified X-Wing instance can be added
+//! X-Wing pattern but uses its own label and binds both sides symmetrically.
+//! Unlike X-Wing it does not hash the public keys: each component binds its
+//! own (the DHKEMs through RFC 9180's `enc ‖ pkR` context, ML-KEM through
+//! `H(ek)`). It is **not** X-Wing wire-compatible. A vector-verified X-Wing instance can be added
 //! once official test vectors are pinned.
 
 use std::sync::Arc;
