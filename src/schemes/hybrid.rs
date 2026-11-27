@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Hybrid KEM combiner: two KEMs run in parallel, secrets bound together
-//! with a labeled SHA3-256 over both shared secrets *and both ciphertexts*.
+//! with a labeled SHA3-256 over both shared secrets, both ciphertexts and
+//! both public keys.
 //!
 //! Binding the ciphertexts is what makes the combiner IND-CCA robust — a
 //! naive `ss1 || ss2` concatenation is not. The construction follows the
-//! X-Wing pattern but uses its own label and binds both sides symmetrically.
-//! Unlike X-Wing it does not hash the public keys: each component binds its
-//! own (the DHKEMs through RFC 9180's `enc ‖ pkR` context, ML-KEM through
-//! `H(ek)`). It is **not** X-Wing wire-compatible. A vector-verified X-Wing instance can be added
+//! X-Wing pattern, hashing the recipient's public keys as well, so the
+//! secret is bound to the key it was made for whatever each component does.
+//! It uses its own label and binds both sides symmetrically; it is **not**
+//! X-Wing wire-compatible. A vector-verified X-Wing instance can be added
 //! once official test vectors are pinned.
 
 use std::sync::Arc;
@@ -33,7 +34,17 @@ pub const HYBRID_P256_ML_KEM_768: AlgorithmId = AlgorithmId::new("HYBRID-P256-ML
 #[cfg(feature = "p384")]
 pub const HYBRID_P384_ML_KEM_1024: AlgorithmId = AlgorithmId::new("HYBRID-P384-ML-KEM-1024");
 
-const LABEL: &[u8] = b"meliora-hybrid-v1";
+/// v2 added the public keys to the hash (v1 hashed only secrets and
+/// ciphertexts), so v1 and v2 never agree on a secret.
+const LABEL: &[u8] = b"meliora-hybrid-v2";
+
+/// What the combiner hashes besides the label: each component's shared
+/// secret, ciphertext and recipient public key.
+struct Parts<'a> {
+    secrets: [&'a SharedSecret; 2],
+    ciphertexts: [&'a [u8]; 2],
+    public_keys: [&'a [u8]; 2],
+}
 
 /// A hybrid of two KEMs. Keys and ciphertexts are the concatenation
 /// `first || second` (lengths fixed by each component's `info()`).
@@ -83,20 +94,18 @@ impl HybridKem {
         )
     }
 
-    fn combine(
-        &self,
-        ss1: &SharedSecret,
-        ss2: &SharedSecret,
-        ct1: &[u8],
-        ct2: &[u8],
-    ) -> SharedSecret {
+    /// Every part has a length fixed by its component's `info()`, so plain
+    /// concatenation is unambiguous.
+    fn combine(parts: &Parts<'_>) -> SharedSecret {
         let mut hasher = Sha3_256::new();
         hasher.update((LABEL.len() as u16).to_be_bytes());
         hasher.update(LABEL);
-        hasher.update(ss1.as_bytes());
-        hasher.update(ss2.as_bytes());
-        hasher.update(ct1);
-        hasher.update(ct2);
+        for ss in parts.secrets {
+            hasher.update(ss.as_bytes());
+        }
+        for bytes in parts.ciphertexts.iter().chain(&parts.public_keys) {
+            hasher.update(bytes);
+        }
         let mut digest = hasher.finalize();
         let ss = SharedSecret::new(digest.to_vec());
         digest[..].zeroize();
@@ -148,7 +157,7 @@ impl Kem for HybridKem {
                 (x, y) => x.or(y),
             },
             ind_cca: a.ind_cca && b.ind_cca,
-            standard: "Meliora hybrid combiner v1 (X-Wing pattern)".into(),
+            standard: "Meliora hybrid combiner v2 (X-Wing pattern)".into(),
             public_key_len: a.public_key_len + b.public_key_len,
             secret_key_len: a.secret_key_len + b.secret_key_len,
             ciphertext_len: a.ciphertext_len + b.ciphertext_len,
@@ -191,7 +200,11 @@ impl Kem for HybridKem {
         let (ct2, ss2) = self
             .second
             .encapsulate(&PublicKey::from_bytes(b.id, pk2.to_vec()), rng)?;
-        let ss = self.combine(&ss1, &ss2, &ct1, &ct2);
+        let ss = Self::combine(&Parts {
+            secrets: [&ss1, &ss2],
+            ciphertexts: [&ct1, &ct2],
+            public_keys: [pk1, pk2],
+        });
         let mut ct = Vec::with_capacity(ct1.len() + ct2.len());
         ct.extend_from_slice(&ct1);
         ct.extend_from_slice(&ct2);
@@ -213,13 +226,38 @@ impl Kem for HybridKem {
             "ciphertext",
             a.ciphertext_len + b.ciphertext_len,
         )?;
-        let ss1 = self
+        let (sk1, sk2) = (
+            SecretKey::from_bytes(a.id, sk1.to_vec()),
+            SecretKey::from_bytes(b.id, sk2.to_vec()),
+        );
+        let (pk1, pk2) = (self.first.public_key(&sk1)?, self.second.public_key(&sk2)?);
+        let ss1 = self.first.decapsulate(&sk1, ct1)?;
+        let ss2 = self.second.decapsulate(&sk2, ct2)?;
+        Ok(Self::combine(&Parts {
+            secrets: [&ss1, &ss2],
+            ciphertexts: [ct1, ct2],
+            public_keys: [pk1.bytes_for(a.id)?, pk2.bytes_for(b.id)?],
+        }))
+    }
+
+    fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+        let (a, b) = (self.first.info(), self.second.info());
+        let (sk1, sk2) = self.split(
+            secret.bytes_for(self.id)?,
+            a.secret_key_len,
+            "secret key",
+            a.secret_key_len + b.secret_key_len,
+        )?;
+        let pk1 = self
             .first
-            .decapsulate(&SecretKey::from_bytes(a.id, sk1.to_vec()), ct1)?;
-        let ss2 = self
+            .public_key(&SecretKey::from_bytes(a.id, sk1.to_vec()))?;
+        let pk2 = self
             .second
-            .decapsulate(&SecretKey::from_bytes(b.id, sk2.to_vec()), ct2)?;
-        Ok(self.combine(&ss1, &ss2, ct1, ct2))
+            .public_key(&SecretKey::from_bytes(b.id, sk2.to_vec()))?;
+        Ok(PublicKey::from_bytes(
+            self.id,
+            [pk1.bytes_for(a.id)?, pk2.bytes_for(b.id)?].concat(),
+        ))
     }
 }
 
@@ -323,4 +361,28 @@ pub fn by_id(id: AlgorithmId) -> Option<HybridKem> {
         .into_iter()
         .find(|(entry, _)| *entry == id)
         .map(|(_, ctor)| ctor())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_secret_depends_on_each_public_key() {
+        let (ss1, ss2) = (
+            SharedSecret::new(vec![1; 32]),
+            SharedSecret::new(vec![2; 32]),
+        );
+        let at = |pk1: &[u8], pk2: &[u8]| {
+            HybridKem::combine(&Parts {
+                secrets: [&ss1, &ss2],
+                ciphertexts: [b"ct1", b"ct2"],
+                public_keys: [pk1, pk2],
+            })
+        };
+        let base = at(b"pk1", b"pk2");
+        assert_ne!(base.as_bytes(), at(b"pkX", b"pk2").as_bytes());
+        assert_ne!(base.as_bytes(), at(b"pk1", b"pkX").as_bytes());
+        assert_eq!(base.as_bytes(), at(b"pk1", b"pk2").as_bytes());
+    }
 }

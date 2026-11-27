@@ -795,7 +795,33 @@ mod hybrid {
             assert_eq!(ct.len(), kem.info().ciphertext_len, "{id:?}");
             let got = kem.decapsulate(&kp.secret, &ct).unwrap();
             assert_eq!(sent.as_bytes(), got.as_bytes(), "{id:?}");
+            assert_eq!(
+                kem.public_key(&kp.secret).unwrap().as_bytes(),
+                kp.public.as_bytes(),
+                "{id:?} derives its public key"
+            );
         }
+    }
+
+    #[test]
+    fn every_hybrid_and_dhkem_derives_its_public_key() {
+        let p = SoftwareProvider::new();
+        let ids = p.kem_algorithms().into_iter().filter(|id| {
+            let name = id.to_string();
+            name.starts_with("HYBRID-") || name.starts_with("DHKEM-")
+        });
+        let mut seen = 0;
+        for id in ids {
+            let kem = p.kem(id).unwrap();
+            let kp = kem.generate(&mut rng()).unwrap();
+            assert_eq!(
+                kem.public_key(&kp.secret).unwrap().as_bytes(),
+                kp.public.as_bytes(),
+                "{id:?}"
+            );
+            seen += 1;
+        }
+        assert!(seen >= 24, "3 DHKEMs + 21 hybrids, saw {seen}");
     }
 
     #[test]

@@ -92,6 +92,15 @@ impl Kem for DhKemP384 {
         Ok((enc, ss))
     }
 
+    fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+        let sk = P384SecretKey::from_slice(secret.bytes_for(DHKEM_P384_HKDF_SHA384)?)
+            .map_err(|e| Error::InvalidKey(e.to_string()))?;
+        Ok(PublicKey::from_bytes(
+            DHKEM_P384_HKDF_SHA384,
+            public_uncompressed(&sk.public_key()),
+        ))
+    }
+
     fn decapsulate(&self, secret: &SecretKey, ciphertext: &[u8]) -> Result<SharedSecret> {
         let sk_bytes = secret.bytes_for(DHKEM_P384_HKDF_SHA384)?;
         let sk =

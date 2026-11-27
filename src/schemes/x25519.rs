@@ -91,6 +91,18 @@ impl Kem for DhKemX25519 {
         Ok((enc, ss))
     }
 
+    fn public_key(&self, secret: &SecretKey) -> Result<PublicKey> {
+        let sk = Zeroizing::new(key_array(
+            secret.bytes_for(DHKEM_X25519_HKDF_SHA256)?,
+            "secret key",
+        )?);
+        let pk = XPublicKey::from(&StaticSecret::from(*sk));
+        Ok(PublicKey::from_bytes(
+            DHKEM_X25519_HKDF_SHA256,
+            pk.as_bytes().to_vec(),
+        ))
+    }
+
     fn decapsulate(&self, secret: &SecretKey, ciphertext: &[u8]) -> Result<SharedSecret> {
         let sk_r = Zeroizing::new(key_array(
             secret.bytes_for(DHKEM_X25519_HKDF_SHA256)?,
