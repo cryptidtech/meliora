@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Lamport one-time signatures via `lamport_signature_plus`, over eleven
 //! digest backends (SHA3, SHA2, BLAKE2, BLAKE3, SHAKE).
 //!

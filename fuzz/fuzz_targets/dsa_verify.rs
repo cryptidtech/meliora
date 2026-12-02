@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Arbitrary public-key and signature bytes must never panic a signature
 //! verification path — only verify or return errors.
 #![no_main]

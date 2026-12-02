@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! BLS signatures over BLS12-381 via `blsful` (pure-Rust backend).
 //!
 //! Both instantiations are exposed — G1 signatures with G2 public keys

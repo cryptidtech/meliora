@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! FROST threshold signing (RFC 9591) via ZcashFoundation `frost-core` 3 —
 //! the first implementation of [`crate::threshold::ThresholdDsa`].
 //!

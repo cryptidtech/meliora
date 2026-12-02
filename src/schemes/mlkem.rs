@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! ML-KEM (FIPS 203) via the RustCrypto `ml-kem` crate.
 //!
 //! Secret keys are stored as the 64-byte `(d, z)` seed — the FIPS 203

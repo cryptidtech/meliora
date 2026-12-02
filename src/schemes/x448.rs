@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Raw X448 key agreement (RFC 7748) via `ed448-goldilocks-plus`.
 
 use std::sync::Arc;

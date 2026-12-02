@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Concrete scheme implementations, one cargo feature per scheme.
 //!
 //! The core crate compiles with no scheme dependencies; each module below is

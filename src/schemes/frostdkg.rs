@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! FROST DKG engine via the `frost-dkg` crate — the first implementation of
 //! the [`crate::threshold::Dkg`] abstraction.
 //!

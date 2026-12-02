@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Threshold-signature and distributed-key-generation capability traits.
 //!
 //! Threshold schemes (FROST over Ed25519/P-256/P-384/secp256k1/BLS12-381,

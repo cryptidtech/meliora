@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Bridge a Meliora rng (rand_core 0.10) onto rand_core 0.6 traits for
 //! backends still on that generation (ZF frost, fn-dsa).
 

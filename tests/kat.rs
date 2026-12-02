@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Official known-answer tests.
 //!
 //! Every vector here was fetched from its authoritative source, never

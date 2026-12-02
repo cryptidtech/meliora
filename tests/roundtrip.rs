@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Roundtrip and negative tests for the built-in schemes and provider.
 
 use meliora::{Provider, SoftwareProvider};

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared RFC 9180 labeled-HKDF derivation for DHKEM constructions.
 
 use hkdf::Hkdf;

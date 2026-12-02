@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! MAYO multivariate signatures (NIST PQC signature on-ramp) via `pq-mayo`.
 //!
 //! All four parameter sets (MAYO-1/2/3/5) are exposed. Signing is

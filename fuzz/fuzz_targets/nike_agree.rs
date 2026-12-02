@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Arbitrary secret and peer-public bytes must never panic a NIKE
 //! agreement — only agree or return errors (incl. NonContributory).
 #![no_main]

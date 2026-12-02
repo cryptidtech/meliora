@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! ML-DSA (FIPS 204) via the RustCrypto `ml-dsa` crate.
 //!
 //! The first Meliora scheme with native context-string support

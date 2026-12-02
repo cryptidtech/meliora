@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Ed448 (RFC 8032) via `ed448-goldilocks-plus`.
 //!
 //! Ed448 natively defines a context string (up to 255 bytes, empty by

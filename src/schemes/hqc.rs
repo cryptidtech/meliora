@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! HQC-128/192/256 via the `hqc-kem` crate.
 
 use std::sync::Arc;

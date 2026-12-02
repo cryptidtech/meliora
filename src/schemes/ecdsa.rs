@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! ECDSA over P-256, P-384, and secp256k1 via the RustCrypto curve crates.
 //!
 //! Signing is deterministic (RFC 6979), so the RNG parameter is used only

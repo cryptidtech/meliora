@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Non-Interactive Key Exchange (NIKE): classical Diffie-Hellman agreement.
 //!
 //! A NIKE lets two parties with long-term keypairs compute a shared secret

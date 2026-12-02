@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Arbitrary context strings, public keys, and signatures must never panic
 //! the context-bound verification path.
 #![no_main]

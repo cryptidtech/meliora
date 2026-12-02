@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Algorithm identifiers and queryable algorithm metadata.
 //!
 //! Metadata follows the liboqs model: security claims are machine-readable

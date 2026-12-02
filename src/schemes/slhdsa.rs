@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! SLH-DSA (FIPS 205, formerly SPHINCS+) via the RustCrypto `slh-dsa` crate.
 //!
 //! All twelve parameter sets. Context strings are native (FIPS 205, ≤255

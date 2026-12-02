@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! FrodoKEM-640/976/1344 (AES and SHAKE variants) via `frodo-kem-rs`.
 //!
 //! `frodo-kem-rs` implements the updated (salted) FrodoKEM specification, so

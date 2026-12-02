@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! XMSS stateful hash-based signatures (RFC 8391) via the `pq-xmss` crate.
 //!
 //! XMSS keys sign a bounded number of messages (2^h); every signature

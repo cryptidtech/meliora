@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! DHKEM(X25519, HKDF-SHA256) — RFC 9180 §4.1 — via `x25519-dalek`.
 //!
 //! This is the construction that lifts classical Diffie-Hellman into the KEM

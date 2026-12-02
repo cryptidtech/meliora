@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! # Meliora — pluggable cryptography abstraction
 //!
 //! Meliora ("better things") defines a small, dyn-safe trait surface for

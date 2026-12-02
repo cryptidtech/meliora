@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Ed25519 (RFC 8032) signatures via `ed25519-dalek`.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};

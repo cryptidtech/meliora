@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Arbitrary secret-key bytes must never panic public-key derivation —
 //! the decode/parse layer either derives or errors.
 #![no_main]

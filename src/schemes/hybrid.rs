@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Hybrid KEM combiner: two KEMs run in parallel, secrets bound together
 //! with a labeled SHA3-256 over both shared secrets, both ciphertexts and
 //! both public keys.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Arbitrary secret-key and ciphertext bytes must never panic a KEM
 //! decapsulation path — only return errors (or implicit-rejection secrets).
 #![no_main]

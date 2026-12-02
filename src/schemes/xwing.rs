@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! X-Wing: the X25519 + ML-KEM-768 hybrid KEM of
 //! draft-connolly-cfrg-xwing-kem, wire-compatible with the specification.
 //!

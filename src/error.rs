@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Error type shared by all Meliora traits and scheme implementations.
 
 use crate::alg::AlgorithmId;

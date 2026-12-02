@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! FN-DSA (Falcon, FIPS 206 draft) via Thomas Pornin's `fn-dsa` crate.
 //!
 //! Both parameter sets are exposed (FN-DSA-512 and FN-DSA-1024). Signing is

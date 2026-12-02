@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! DHKEM(P-384, HKDF-SHA384) — RFC 9180 §4.1, HPKE KEM id 0x0011 — via `p384`.
 //!
 //! Public keys and ciphertexts are SEC1 *uncompressed* points (97 bytes);

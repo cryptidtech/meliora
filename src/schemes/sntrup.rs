@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Streamlined NTRU Prime via the `sntrup` crate — all six parameter sets.
 //!
 //! sntrup761 is the parameter set deployed by OpenSSH. Decapsulation is
