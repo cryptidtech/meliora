@@ -136,4 +136,8 @@ jobs:
         # RSA-OAEP is quarantined behind rsa-kem-hazmat while no patched RSA
         # backend exists. Keep the exception explicit so every other advisory
         # still fails CI.
-        run: cargo audit --ignore RUSTSEC-2023-0071
+        # RUSTSEC-2026-0387: the lockfile carries the patched crypto-bigint
+        # 0.7, but 0.5.5 has no fix and still arrives through elliptic-curve
+        # 0.13 (blsful, frost-dkg, and frost-p256/frost-secp256k1 3.0, the
+        # latest releases). Drop this once they move to elliptic-curve 0.14.
+        run: cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387
