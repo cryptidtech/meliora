@@ -821,7 +821,19 @@ mod hybrid {
             );
             seen += 1;
         }
-        assert!(seen >= 24, "3 DHKEMs + 21 hybrids, saw {seen}");
+        // Only the X25519 ones exist unless every table hybrid's features are on.
+        let full_table = cfg!(all(
+            feature = "p256",
+            feature = "p384",
+            feature = "hqc-kem",
+            feature = "frodo-kem",
+            feature = "sntrup-kem"
+        ));
+        let expected = if full_table { 24 } else { 2 };
+        assert!(
+            seen >= expected,
+            "expected at least {expected} DHKEMs and hybrids, saw {seen}"
+        );
     }
 
     #[test]
