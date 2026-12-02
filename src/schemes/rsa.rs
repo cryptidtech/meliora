@@ -25,7 +25,7 @@ use rsa::Oaep;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use rsa::signature::{RandomizedSigner, SignatureEncoding, Verifier};
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{BoxedUint, RsaPrivateKey, RsaPublicKey};
 use sha2::Sha256;
 #[cfg(feature = "rsa-kem-hazmat")]
 use zeroize::Zeroizing;
@@ -87,7 +87,7 @@ fn private_from(key: &SecretKey, id: AlgorithmId, expected_bits: usize) -> Resul
     let bytes = key.bytes_for(id)?;
     let private =
         RsaPrivateKey::from_pkcs8_der(bytes).map_err(|e| Error::InvalidKey(e.to_string()))?;
-    validate_modulus_bits(private.n().bits(), expected_bits)?;
+    validate_modulus_bits(private.n(), expected_bits)?;
     Ok(private)
 }
 
@@ -95,11 +95,14 @@ fn public_from(key: &PublicKey, id: AlgorithmId, expected_bits: usize) -> Result
     let bytes = key.bytes_for(id)?;
     let public =
         RsaPublicKey::from_public_key_der(bytes).map_err(|e| Error::InvalidKey(e.to_string()))?;
-    validate_modulus_bits(public.n().bits(), expected_bits)?;
+    validate_modulus_bits(public.n(), expected_bits)?;
     Ok(public)
 }
 
-fn validate_modulus_bits(actual: u32, expected: usize) -> Result<()> {
+fn validate_modulus_bits(n: &BoxedUint, expected: usize) -> Result<()> {
+    // The modulus bit width; `BoxedUint::bit_width` only exists from
+    // crypto-bigint 0.7.11, and `bits` is deprecated there.
+    let actual = n.bits_precision() - n.leading_zeros();
     if actual as usize != expected {
         return Err(Error::InvalidKey(format!(
             "RSA modulus has {actual} bits; algorithm requires exactly {expected} bits"
