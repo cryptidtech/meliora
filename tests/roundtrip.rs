@@ -984,6 +984,79 @@ mod lamport {
         OneShotThresholdDsa::verify(&t, &group, msg, &sig).unwrap();
         assert!(OneShotThresholdDsa::verify(&t, &group, b"other", &sig).is_err());
     }
+
+    /// Deterministic SplitMix64 stream, so key generation is reproducible.
+    struct SplitMix(u64);
+
+    impl getrandom::rand_core::TryRng for SplitMix {
+        type Error = core::convert::Infallible;
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Ok((self.try_next_u64()? >> 32) as u32)
+        }
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            Ok(z ^ (z >> 31))
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+            for chunk in dest.chunks_mut(8) {
+                let word = self.try_next_u64()?.to_le_bytes();
+                chunk.copy_from_slice(&word[..chunk.len()]);
+            }
+            Ok(())
+        }
+    }
+
+    impl getrandom::rand_core::TryCryptoRng for SplitMix {}
+
+    /// SHAKE256 fingerprint (16 bytes, hex) of an encoding.
+    fn fingerprint(bytes: &[u8]) -> String {
+        use shake::{ExtendableOutput, Shake256, Update, XofReader};
+        let mut h = Shake256::default();
+        h.update(bytes);
+        let mut out = [0u8; 16];
+        h.finalize_xof().read(&mut out);
+        hex::encode(out)
+    }
+
+    /// Pins the one-time Lamport encodings (public key, secret key,
+    /// signature) for every digest variant under a fixed RNG stream, so a
+    /// backend upgrade that changes the wire format fails here.
+    #[test]
+    fn one_time_encodings_are_pinned() {
+        use meliora::schemes::lamport::{ALGORITHMS, by_id};
+        let mut got = Vec::new();
+        for (seed, id) in (1u64..).zip(ALGORITHMS) {
+            let dsa = by_id(id).unwrap();
+            let kp = dsa.generate(&mut SplitMix(seed)).unwrap();
+            let sk = fingerprint(kp.secret.bytes_for(id).unwrap());
+            let (sig, _) = dsa.sign(kp.secret, b"meliora lamport pin").unwrap();
+            dsa.verify(&kp.public, b"meliora lamport pin", &sig)
+                .unwrap();
+            got.push(format!(
+                "{id} {} {sk} {}",
+                fingerprint(kp.public.as_bytes()),
+                fingerprint(&sig)
+            ));
+        }
+        // Captured from lamport_signature_plus 0.5.0-rc2.
+        let expected: &[&str] = &[
+            "Lamport-SHA-256 953b67121e1876dec71d9893cde83c81 9e9fa4897988d369ded07886e88ef96f e5d532b6d9c006e73014b76c495356a0",
+            "Lamport-SHA2-384 2fc00ee133ce8b86473ae6143fbdeb49 180997ac399600ce780ff9f259ba220b da323a5f7f5c78e1dc6bd2e36b83d5f8",
+            "Lamport-SHA2-512 e79ec4f9d3be6f9db45d8272308866e5 67fba5af897dd4754452751f25689eb5 46de46b88994a91eafd3ce9a6ec27758",
+            "Lamport-SHA3-256 0036d07e766e72bbffac8d3fb7602cf3 8cd3528fdcebaf30be8ed479b33168a2 9768b42e11897d6d16699afd857662cb",
+            "Lamport-SHA3-384 eb109bc7c62e2ba1d95301fe76d5298f 7505a85abdaee05995ffed6f4531c83d e7a038696e306a8431542f282ae22142",
+            "Lamport-SHA3-512 23c5568548b41ed5c41ee2959fe9d1bf 5d924dee03c8fe6b91d6a8871aa72452 ffa4e5b556ab13738d77d92dc6eb6f03",
+            "Lamport-BLAKE2b-512 5a576cac93be84538edc46a2bb06cdc8 1d64083dbfe30d5733e19fde6951ae97 d8f09272611d82902c27ff2e2f1e3a1b",
+            "Lamport-BLAKE2s-256 fe5d9b2953acd88aa0a15e78b91fca4e 8e0b59e916497a2a0ae1552d09411dea 7b10d8810c3165040b6effa707b19f2a",
+            "Lamport-BLAKE3-256 13f442f2201406060a4ef2a9fedd75ea ee7643c9b1de578e611a9e7444be3e1f 08620868c6e65f69e7ae7a324e3c69c4",
+            "Lamport-SHAKE128 c63f3b78fb14328357d4eec1d0404dba ac39b23423a7ffa2a3162f310c82b22a 80ecf5063d7c96c6b522c9c729a7dc4c",
+            "Lamport-SHAKE256 8a0092a0099a22fdae4bd88fbf76a8d8 12b6eaee9e2ae17422c9b3ab29f4f5e9 cdbc8acea418e4af27f27797780281a7",
+        ];
+        assert_eq!(got, expected, "{got:#?}");
+    }
 }
 
 #[cfg(feature = "xmss")]
