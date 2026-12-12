@@ -341,6 +341,8 @@ impl Provider for SoftwareProvider {
         let mut ids = Vec::new();
         #[cfg(feature = "lamport")]
         ids.extend(crate::schemes::lamport::ALGORITHMS);
+        #[cfg(feature = "lamport")]
+        ids.extend(crate::schemes::lamport_merkle::ALGORITHMS);
         #[cfg(feature = "xmss")]
         ids.extend(crate::schemes::xmss::ALGORITHMS);
         #[cfg(feature = "xmss-extra-depths")]
@@ -351,6 +353,10 @@ impl Provider for SoftwareProvider {
     fn stateful_dsa(&self, id: AlgorithmId) -> Option<Arc<dyn crate::StatefulDsa>> {
         #[cfg(feature = "lamport")]
         if let Some(dsa) = crate::schemes::lamport::by_id(id) {
+            return Some(dsa);
+        }
+        #[cfg(feature = "lamport")]
+        if let Some(dsa) = crate::schemes::lamport_merkle::stateful_by_id(id) {
             return Some(dsa);
         }
         #[cfg(feature = "xmss")]

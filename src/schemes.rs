@@ -58,6 +58,9 @@ pub mod ed448;
 #[cfg(feature = "lamport")]
 pub mod lamport;
 
+#[cfg(feature = "lamport")]
+pub mod lamport_merkle;
+
 #[cfg(feature = "xmss")]
 pub mod xmss;
 
