@@ -68,6 +68,21 @@ pub enum Error {
     #[error("non-contributory key exchange rejected")]
     NonContributory,
 
+    /// A stateful signing key has no unused one-time leaves left. The key
+    /// must be retired; it can never sign again.
+    #[error("stateful signing key for `{0}` is exhausted")]
+    KeyExhausted(AlgorithmId),
+
+    /// A scheme parameter (for example a Merkle tree depth) is outside the
+    /// range the scheme supports.
+    #[error("unsupported {parameter}: {value}")]
+    UnsupportedParameter {
+        /// Which parameter was rejected.
+        parameter: &'static str,
+        /// The rejected value.
+        value: u64,
+    },
+
     /// An error reported by an underlying scheme implementation.
     #[error("backend error: {0}")]
     Backend(String),

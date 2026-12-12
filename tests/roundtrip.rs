@@ -984,6 +984,319 @@ mod lamport {
         OneShotThresholdDsa::verify(&t, &group, msg, &sig).unwrap();
         assert!(OneShotThresholdDsa::verify(&t, &group, b"other", &sig).is_err());
     }
+
+    /// Deterministic SplitMix64 stream, so key generation is reproducible.
+    pub(crate) struct SplitMix(pub(crate) u64);
+
+    impl getrandom::rand_core::TryRng for SplitMix {
+        type Error = core::convert::Infallible;
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Ok((self.try_next_u64()? >> 32) as u32)
+        }
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            Ok(z ^ (z >> 31))
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+            for chunk in dest.chunks_mut(8) {
+                let word = self.try_next_u64()?.to_le_bytes();
+                chunk.copy_from_slice(&word[..chunk.len()]);
+            }
+            Ok(())
+        }
+    }
+
+    impl getrandom::rand_core::TryCryptoRng for SplitMix {}
+
+    /// SHAKE256 fingerprint (16 bytes, hex) of an encoding.
+    pub(crate) fn fingerprint(bytes: &[u8]) -> String {
+        use shake::{ExtendableOutput, Shake256, Update, XofReader};
+        let mut h = Shake256::default();
+        h.update(bytes);
+        let mut out = [0u8; 16];
+        h.finalize_xof().read(&mut out);
+        hex::encode(out)
+    }
+
+    /// Pins the one-time Lamport encodings (public key, secret key,
+    /// signature) for every digest variant under a fixed RNG stream, so a
+    /// backend upgrade that changes the wire format fails here.
+    #[test]
+    fn one_time_encodings_are_pinned() {
+        use meliora::schemes::lamport::{ALGORITHMS, by_id};
+        let mut got = Vec::new();
+        for (seed, id) in (1u64..).zip(ALGORITHMS) {
+            let dsa = by_id(id).unwrap();
+            let kp = dsa.generate(&mut SplitMix(seed)).unwrap();
+            let sk = fingerprint(kp.secret.bytes_for(id).unwrap());
+            let (sig, _) = dsa.sign(kp.secret, b"meliora lamport pin").unwrap();
+            dsa.verify(&kp.public, b"meliora lamport pin", &sig)
+                .unwrap();
+            got.push(format!(
+                "{id} {} {sk} {}",
+                fingerprint(kp.public.as_bytes()),
+                fingerprint(&sig)
+            ));
+        }
+        // Captured from lamport_signature_plus 0.5.0-rc2.
+        let expected: &[&str] = &[
+            "Lamport-SHA-256 953b67121e1876dec71d9893cde83c81 9e9fa4897988d369ded07886e88ef96f e5d532b6d9c006e73014b76c495356a0",
+            "Lamport-SHA2-384 2fc00ee133ce8b86473ae6143fbdeb49 180997ac399600ce780ff9f259ba220b da323a5f7f5c78e1dc6bd2e36b83d5f8",
+            "Lamport-SHA2-512 e79ec4f9d3be6f9db45d8272308866e5 67fba5af897dd4754452751f25689eb5 46de46b88994a91eafd3ce9a6ec27758",
+            "Lamport-SHA3-256 0036d07e766e72bbffac8d3fb7602cf3 8cd3528fdcebaf30be8ed479b33168a2 9768b42e11897d6d16699afd857662cb",
+            "Lamport-SHA3-384 eb109bc7c62e2ba1d95301fe76d5298f 7505a85abdaee05995ffed6f4531c83d e7a038696e306a8431542f282ae22142",
+            "Lamport-SHA3-512 23c5568548b41ed5c41ee2959fe9d1bf 5d924dee03c8fe6b91d6a8871aa72452 ffa4e5b556ab13738d77d92dc6eb6f03",
+            "Lamport-BLAKE2b-512 5a576cac93be84538edc46a2bb06cdc8 1d64083dbfe30d5733e19fde6951ae97 d8f09272611d82902c27ff2e2f1e3a1b",
+            "Lamport-BLAKE2s-256 fe5d9b2953acd88aa0a15e78b91fca4e 8e0b59e916497a2a0ae1552d09411dea 7b10d8810c3165040b6effa707b19f2a",
+            "Lamport-BLAKE3-256 13f442f2201406060a4ef2a9fedd75ea ee7643c9b1de578e611a9e7444be3e1f 08620868c6e65f69e7ae7a324e3c69c4",
+            "Lamport-SHAKE128 c63f3b78fb14328357d4eec1d0404dba ac39b23423a7ffa2a3162f310c82b22a 80ecf5063d7c96c6b522c9c729a7dc4c",
+            "Lamport-SHAKE256 8a0092a0099a22fdae4bd88fbf76a8d8 12b6eaee9e2ae17422c9b3ab29f4f5e9 cdbc8acea418e4af27f27797780281a7",
+        ];
+        assert_eq!(got, expected, "{got:#?}");
+    }
+}
+
+#[cfg(feature = "lamport")]
+mod lamport_merkle {
+    use super::lamport::{SplitMix, fingerprint};
+    use super::*;
+    use meliora::schemes::lamport_merkle::{
+        ALGORITHMS, LAMPORT_MERKLE_SHA2_256, LAMPORT_MERKLE_SHA3_256, MerkleDepth,
+        MerkleStatefulDsa, by_id, lamport_merkle_sha3_256,
+    };
+    use meliora::{Error, PublicKey, SecretKey, StatefulDsa};
+
+    const DEPTHS: [MerkleDepth; 3] = [MerkleDepth::D1, MerkleDepth::D2, MerkleDepth::D3];
+
+    /// Signature layout: depth byte, leaf-index byte, then the rest.
+    fn leaf_index(signature: &[u8]) -> u64 {
+        u64::from(signature[1])
+    }
+
+    /// Persist-and-reload, as a keystore would: only the bytes survive.
+    fn reload(id: meliora::AlgorithmId, key: &SecretKey) -> SecretKey {
+        SecretKey::from_bytes(id, key.bytes_for(id).unwrap().to_vec())
+    }
+
+    /// Sign to exhaustion: exactly `2^depth` signatures, each on a fresh
+    /// leaf, each verifying, then a typed exhaustion error.
+    fn sign_to_exhaustion(id: meliora::AlgorithmId, depth: MerkleDepth) {
+        let dsa = by_id(id, depth).unwrap();
+        let info = dsa.info();
+        assert_eq!(dsa.capacity(), depth.capacity(), "{id}");
+        let kp = dsa.generate(&mut rng()).unwrap();
+        assert_eq!(kp.public.as_bytes().len(), info.public_key_len, "{id}");
+        assert_eq!(
+            kp.secret.bytes_for(id).unwrap().len(),
+            info.secret_key_len,
+            "{id}"
+        );
+        assert_eq!(dsa.public_depth(&kp.public).unwrap(), depth);
+
+        let mut state = kp.secret;
+        let mut used = Vec::new();
+        for i in 0..depth.capacity() {
+            let s = dsa.key_state(&state).unwrap();
+            assert_eq!((s.depth, s.next_index), (depth, i), "{id}");
+            assert_eq!(s.remaining, depth.capacity() - i, "{id}");
+            assert_eq!(s.capacity(), depth.capacity());
+
+            let msg = format!("message {i}");
+            let (sig, next) = dsa.sign(reload(id, &state), msg.as_bytes()).unwrap();
+            assert_eq!(sig.len(), info.signature_len, "{id}");
+            dsa.verify(&kp.public, msg.as_bytes(), &sig).unwrap();
+            used.push(leaf_index(&sig));
+            state = next.expect("merkle signing always returns the advanced state");
+            assert_eq!(dsa.public_key(&state).unwrap(), kp.public, "{id}");
+        }
+        let expected: Vec<u64> = (0..depth.capacity()).collect();
+        assert_eq!(used, expected, "{id}: every leaf used once, in order");
+
+        let s = dsa.key_state(&state).unwrap();
+        assert_eq!((s.next_index, s.remaining), (depth.capacity(), 0));
+        assert!(matches!(
+            dsa.sign(state, b"one too many"),
+            Err(Error::KeyExhausted(got)) if got == id
+        ));
+    }
+
+    #[test]
+    fn every_depth_signs_exactly_capacity_times() {
+        for depth in DEPTHS {
+            sign_to_exhaustion(LAMPORT_MERKLE_SHA3_256, depth);
+        }
+    }
+
+    #[test]
+    fn every_digest_signs_exactly_capacity_times() {
+        for id in ALGORITHMS {
+            sign_to_exhaustion(id, MerkleDepth::D1);
+        }
+    }
+
+    /// A state restored from its serialized bytes continues at the next
+    /// leaf; it never re-signs an index already consumed.
+    #[test]
+    fn restored_state_continues_from_next_index() {
+        let dsa = lamport_merkle_sha3_256(MerkleDepth::D3);
+        let id = LAMPORT_MERKLE_SHA3_256;
+        let kp = dsa.generate(&mut rng()).unwrap();
+        let (sig0, next) = dsa.sign(kp.secret, b"first").unwrap();
+        let (sig1, next) = dsa.sign(reload(id, &next.unwrap()), b"second").unwrap();
+        let stored = next.unwrap().bytes_for(id).unwrap().to_vec();
+
+        let restored = SecretKey::from_bytes(id, stored);
+        assert_eq!(dsa.key_state(&restored).unwrap().next_index, 2);
+        let (sig2, _) = dsa.sign(restored, b"third").unwrap();
+        assert_eq!(
+            [leaf_index(&sig0), leaf_index(&sig1), leaf_index(&sig2)],
+            [0, 1, 2]
+        );
+        dsa.verify(&kp.public, b"third", &sig2).unwrap();
+    }
+
+    /// Each successor state drops the consumed leaf secret.
+    #[test]
+    fn successor_state_shrinks_and_exhausted_state_holds_no_secrets() {
+        let dsa = lamport_merkle_sha3_256(MerkleDepth::D1);
+        let id = LAMPORT_MERKLE_SHA3_256;
+        let kp = dsa.generate(&mut rng()).unwrap();
+        let fresh = kp.secret.bytes_for(id).unwrap().len();
+        let (_, one) = dsa.sign(kp.secret, b"a").unwrap();
+        let one = one.unwrap();
+        let after_one = one.bytes_for(id).unwrap().len();
+        let (_, two) = dsa.sign(one, b"b").unwrap();
+        let after_two = two.unwrap().bytes_for(id).unwrap().len();
+        let leaf_secret = 2 * 256 * 32;
+        assert_eq!(fresh - after_one, leaf_secret);
+        // Header plus the two leaf hashes, nothing secret.
+        assert_eq!(after_two, 3 + 2 * 32);
+    }
+
+    #[test]
+    fn tampered_signature_and_wrong_key_rejected() {
+        let dsa = lamport_merkle_sha3_256(MerkleDepth::D2);
+        let kp = dsa.generate(&mut rng()).unwrap();
+        let other = dsa.generate(&mut rng()).unwrap();
+        let msg = b"meliora merkle lamport";
+        let (sig, _) = dsa.sign(kp.secret, msg).unwrap();
+        dsa.verify(&kp.public, msg, &sig).unwrap();
+
+        let fails = |pk: &PublicKey, m: &[u8], s: &[u8]| {
+            matches!(dsa.verify(pk, m, s), Err(Error::VerificationFailed))
+        };
+        assert!(fails(&kp.public, b"other message", &sig));
+        assert!(fails(&other.public, msg, &sig), "wrong key");
+
+        let leaf_key_len = 2 * 256 * 32;
+        // Lamport signature (tail), authentication path, leaf public key,
+        // leaf index.
+        for offset in [sig.len() - 1, 2 + leaf_key_len, 2, 1] {
+            let mut bad = sig.clone();
+            bad[offset] ^= 1;
+            assert!(
+                dsa.verify(&kp.public, msg, &bad).is_err(),
+                "offset {offset}"
+            );
+        }
+        assert!(matches!(
+            dsa.verify(&kp.public, msg, &sig[..sig.len() - 1]),
+            Err(Error::InvalidKey(_))
+        ));
+
+        // A key of another algorithm is rejected before any decoding.
+        let foreign = PublicKey::from_bytes(LAMPORT_MERKLE_SHA2_256, kp.public.as_bytes().to_vec());
+        assert!(matches!(
+            dsa.verify(&foreign, msg, &sig),
+            Err(Error::AlgorithmMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn corrupted_secret_state_rejected() {
+        let dsa = lamport_merkle_sha3_256(MerkleDepth::D1);
+        let id = LAMPORT_MERKLE_SHA3_256;
+        let kp = dsa.generate(&mut rng()).unwrap();
+        let bytes = kp.secret.bytes_for(id).unwrap().to_vec();
+
+        // Index past the end, a flipped leaf secret, and a truncation.
+        let mut past_end = bytes.clone();
+        past_end[2] = 3;
+        let mut flipped = bytes.clone();
+        *flipped.last_mut().unwrap() ^= 1;
+        let truncated = bytes[..bytes.len() - 1].to_vec();
+        for bad in [past_end, flipped, truncated] {
+            let key = SecretKey::from_bytes(id, bad);
+            assert!(matches!(dsa.key_state(&key), Err(Error::InvalidKey(_))));
+            assert!(matches!(dsa.sign(key, b"x"), Err(Error::InvalidKey(_))));
+        }
+        let bad_pk = PublicKey::from_bytes(id, vec![4u8; 33]);
+        assert!(matches!(
+            dsa.public_depth(&bad_pk),
+            Err(Error::InvalidKey(_))
+        ));
+    }
+
+    /// Keys carry their depth: a scheme constructed for one depth signs and
+    /// verifies keys of another.
+    #[test]
+    fn sign_and_verify_follow_the_key_depth() {
+        let deep = lamport_merkle_sha3_256(MerkleDepth::D3);
+        let shallow = lamport_merkle_sha3_256(MerkleDepth::D1);
+        let kp = deep.generate(&mut rng()).unwrap();
+        let (sig, next) = shallow.sign(kp.secret, b"m").unwrap();
+        deep.verify(&kp.public, b"m", &sig).unwrap();
+        shallow.verify(&kp.public, b"m", &sig).unwrap();
+        assert_eq!(shallow.key_state(&next.unwrap()).unwrap().remaining, 7);
+    }
+
+    #[test]
+    fn provider_constructs_default_depth() {
+        let p = SoftwareProvider::new();
+        for id in ALGORITHMS {
+            assert!(p.stateful_dsa_algorithms().contains(&id));
+            let dsa = p.stateful_dsa(id).unwrap();
+            assert_eq!(dsa.capacity(), MerkleDepth::D3.capacity());
+        }
+    }
+
+    /// Pins the Merkle encodings (public key, fresh secret, signature,
+    /// successor secret) per digest under a fixed RNG stream.
+    #[test]
+    fn encodings_are_pinned() {
+        let mut got = Vec::new();
+        for (seed, id) in (1u64..).zip(ALGORITHMS) {
+            let dsa: std::sync::Arc<dyn MerkleStatefulDsa> = by_id(id, MerkleDepth::D1).unwrap();
+            let kp = dsa.generate(&mut SplitMix(seed)).unwrap();
+            let sk = fingerprint(kp.secret.bytes_for(id).unwrap());
+            let (sig, next) = dsa.sign(kp.secret, b"meliora merkle pin").unwrap();
+            got.push(format!(
+                "{id} {} {sk} {} {}",
+                fingerprint(kp.public.as_bytes()),
+                fingerprint(&sig),
+                fingerprint(next.unwrap().bytes_for(id).unwrap())
+            ));
+        }
+        // Regression pins captured from lamport_signature_plus 0.5.0; they
+        // are not independent vectors.
+        let expected: &[&str] = &[
+            "Lamport-Merkle-SHA2-256 ea7eeb3ad561337dd9f0e1bab5563f2f 4dfd24a045871e995ae5647afee9a79e a1cbeca2cc94ea047c279e7cf24acd63 4f60cb384e9f36a7756579bde9e4a45d",
+            "Lamport-Merkle-SHA2-384 f4ab0848774fade74398749af7fe305c be1dda274e41aa407e394c21533743f8 f3f96b5a5522c96e2b73297b2d1e1411 e46cc68bb1b8d89e818b80648f812537",
+            "Lamport-Merkle-SHA2-512 48675ca8cfed363eab4fc41fb04103d1 59d2825cd2acc7a73bfee0047be1afef 1f4ed303f66b833d8885330c2b42109a 9cd64a3ce81ce55b7144aeb84a25bce8",
+            "Lamport-Merkle-SHA3-256 4c85a07f136ca61a7248c09bc2212a3c 4e36ad3f727461d10c899139b63c5072 25e9cf2dfea2935c067c6a21df14d8da 124848c17fecba5a268a8dd02799e045",
+            "Lamport-Merkle-SHA3-384 cecd289fe9c02ed353b851b8561290de 33b35598c9f86043896f8514f88f5a7f a6b7be011de3170d018e9bd9f48adf2e 370cb6985d6a6eeab25f89a5bf8940ee",
+            "Lamport-Merkle-SHA3-512 d6accc82d524a9262c7d0cf96a745bb9 3cd8494a15389998b7ce5f136d4a1ec1 3eea0a84b50d1400812c0b07be6a103e 74baa6765f93802c0b3482256bc2e177",
+            "Lamport-Merkle-BLAKE2b-512 1e2afed47c61609bef1966179e2cdad8 e3c3f35cbb06f5c320e257501aa1064d 7706b61286cc30ffbd132f2988a87adf 74840444ce84f6bf4beca1a14f359073",
+            "Lamport-Merkle-BLAKE2s-256 ca60d82be1012dfcca177d1830538aba ae808b34f6e354406af8f769814e9867 adcf0567068cbed533d57af67e3bcf27 cadfc72f7573ff8a2f54db6d72d26bef",
+            "Lamport-Merkle-BLAKE3-256 c9f44c05ffbfbaeed320d5b7fce4bdf9 0ca0a4c2a73f9deeb6e733fd3e808090 ea3f9203c1a71ed977db29d3afc2e8e9 f1d2dfafe0d61ce166323e2238affd48",
+            "Lamport-Merkle-SHAKE128 adbc3d1bc1e894685c8b71dfefa4059c 3047225072d840bc0fa2521c28c500e1 6e095a1b4ce74cfb5d87fd5109b91068 a8c62e66c9c3a4e697a87a90a10eee1f",
+            "Lamport-Merkle-SHAKE256 466f43a0a82c4a342d15d030a57ab7bc ad08b27bd0e8551baff3c6381c41c752 7c5b308ea53779ff433ffa5e0621baf4 31da760ea473edcb1db62e207e5c5d48",
+        ];
+        assert_eq!(got, expected, "{got:#?}");
+    }
 }
 
 #[cfg(feature = "xmss")]
@@ -1274,6 +1587,18 @@ mod serde_matrix {
         use meliora::{Nike, NikeInfo};
         let info = meliora::schemes::x25519::X25519Nike.info();
         matrix!(info, NikeInfo);
+    }
+
+    #[cfg(feature = "lamport")]
+    #[test]
+    fn merkle_lamport_public_key_and_info_roundtrip_all_formats() {
+        use meliora::StatefulDsa;
+        use meliora::schemes::lamport_merkle::{
+            LAMPORT_MERKLE_SHA3_256, MerkleDepth, lamport_merkle_sha3_256,
+        };
+        let pk = PublicKey::from_bytes(LAMPORT_MERKLE_SHA3_256, vec![3u8; 33]);
+        matrix!(pk, PublicKey);
+        matrix!(lamport_merkle_sha3_256(MerkleDepth::D3).info(), DsaInfo);
     }
 
     #[test]

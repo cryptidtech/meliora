@@ -56,14 +56,17 @@ no scheme dependencies.
 | `p384` (also) | DHKEM(P-384, HKDF-SHA384) — RFC 9180 | `p384` |
 | `hybrid` | X25519+ML-KEM-768; with `p256`/`p384`: P-256+ML-KEM-768, P-384+ML-KEM-1024. With `hqc-kem`: X25519+HQC-128/192, P-256+HQC-128/192, P-384+HQC-256. With `frodo-kem`: X25519+FrodoKEM-640/976 (AES and SHAKE), P-256+FrodoKEM-640-AES and 976-SHAKE, P-384+FrodoKEM-1344 (AES and SHAKE). With `sntrup-kem`: X25519+sntrup761/857, P-256+sntrup761/857, P-384+sntrup1277. 21 in all, DHKEM first; labeled SHA3-256 combiner over both secrets, ciphertexts and public keys | `sha3` |
 | `bls` | BLS12-381 G1/G2 (message augmentation, deterministic) | `blsful` (pure Rust) |
-| `lamport` | Lamport one-time signatures + threshold Lamport (`StatefulDsa`, `OneShotThresholdDsa`) | `lamport_signature_plus` |
+| `lamport` | Lamport one-time signatures + threshold Lamport (`StatefulDsa`, `OneShotThresholdDsa`); Merkle-tree Lamport, depth 1–3 = 2/4/8 signatures (`MerkleStatefulDsa`) | `lamport_signature_plus` |
 | `xmss` | XMSS-SHA2 10/16/20_256 (RFC 8391, `StatefulDsa`) | `xmss` |
 | `frost` | FROST DKG (P-256/P-384/secp256k1) + FROST signing (RFC 9591, P-256/secp256k1) | `frost-dkg`, ZF `frost-*` |
 | `full` | all of the above | |
 | `serde` | Serialize/Deserialize for `PublicKey`, `KemInfo`, `DsaInfo` (not in `full`; secret material never derives serde) | `serde` |
 
 `StatefulDsa` (signing consumes key state, returns the successor — persist it
-before releasing the signature) is implemented by Lamport and XMSS.
+before releasing the signature) is implemented by Lamport, Merkle-tree
+Lamport and XMSS. Merkle-tree Lamport also implements `MerkleStatefulDsa`,
+which decodes a key's depth, next leaf index and remaining signatures;
+signing an exhausted key fails with `Error::KeyExhausted`.
 The dealerless-DKG abstraction (`threshold::Dkg`/`DkgParticipant`) is a
 round-agnostic advance/receive loop - frost-dkg implements it today, and a
 Gennaro-style engine fits the same shape. `threshold::ThresholdDsa` (deal/commit/partial-sign/combine/verify) is
