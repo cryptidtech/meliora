@@ -1117,9 +1117,9 @@ dependencies = [
 
 [[package]]
 name = "lamport_signature_plus"
-version = "0.5.0-rc2"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7c1e1e181b39d837d197d2cb9a8f4168a881f8b28d095e23bb6316d4d85b4ca"
+checksum = "e97250ee3cb698e685c41139c29b960ba1b400e813c9797a7a421e594a2ae0aa"
 dependencies = [
  "digest 0.11.3",
  "hex",
