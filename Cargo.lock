@@ -724,9 +724,9 @@ dependencies = [
 
 [[package]]
 name = "frodo-kem-rs"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9636ef6d1298c90f3e01baba99f50004e19080878494f02a34f90a5f6523c77"
+checksum = "0bccc41b4d6ce780f18734fbe8cf0b66f91ab09a5d3b164c45e4c13792e7a981"
 dependencies = [
  "aes",
  "ctutils",
